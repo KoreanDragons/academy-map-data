@@ -1,0 +1,9 @@
+{
+  "name": "academy-map-data",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/pipeline.test.ts",
+    "data": "node data-pipeline/build.mjs --out site/data"
+  }
+}
