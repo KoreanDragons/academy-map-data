@@ -63,3 +63,21 @@ export function positionWord(percent: number): '낮은 편' | '가운데쯤' | '
   if (percent > 66) return '높은 편';
   return '가운데쯤';
 }
+
+/** 내 금액보다 낮은 곳과 같은 곳의 수 */
+export function countAround(values: readonly number[], mine: number): { below: number; same: number } {
+  let below = 0;
+  let same = 0;
+  for (const value of values) {
+    if (value < mine) below += 1;
+    else if (value === mine) same += 1;
+  }
+  return { below, same };
+}
+
+/** 중간값과 견준 차이. 5천 원보다 작게 차이 나면 같다고 본다 */
+export function compareToMedian(won: number, median: number): { kind: 'same' | 'higher' | 'lower'; diff: number } {
+  const diff = Math.abs(won - median);
+  if (diff < 5_000) return { kind: 'same', diff: 0 };
+  return { kind: won > median ? 'higher' : 'lower', diff };
+}

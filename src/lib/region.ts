@@ -44,6 +44,45 @@ export interface School {
   m: string;
   g: SchoolGrade;
   d: string;
+  /** 도로명 주소. 예전 파일에는 없다 */
+  a?: string;
+  /** 전화번호(쓸 만한 것만) */
+  t?: string;
+  /** 설립: 공립·사립·국립 */
+  f?: string;
+  /** 남녀공학·남·여 */
+  c?: string;
+  y?: number;
+  x?: number;
+}
+
+/** 유치원 한 곳(유치원알리미 정보공시) */
+export interface Kinder {
+  /** 유치원 코드(유치원알리미 kindercode). 공시 화면 주소에 쓴다 */
+  i: string;
+  m: string;
+  /** 설립 유형: 공립(병설), 공립(단설), 사립(법인), 사립(사인) */
+  f: string;
+  a: string;
+  t: string;
+  /** 운영 시간 글. 예: 07시30분~19시30분 */
+  o: string;
+  /** 개원일 YYYYMMDD */
+  e: string;
+  /** 반 수: [만3세, 만4세, 만5세, 혼합, 특수] */
+  c: [number, number, number, number, number];
+  /** 다니는 아이 수(현원): 같은 순서 */
+  p: [number, number, number, number, number];
+  /** 인가 정원. 모르면 0 */
+  q: number;
+  /** 통학차량 운행 대수. 운행 안 함 0, 모르면 -1 */
+  b: number;
+  /** 급식 운영 방식(직영, 공동, 위탁 …). 모르면 빈 글 */
+  l: string;
+  /** 방과후 과정 반 수. 모르면 -1 */
+  k: number;
+  /** 공시 차수 YYYYT(예: 20262 = 2026년 2차) */
+  w: string;
   y?: number;
   x?: number;
 }
@@ -75,6 +114,20 @@ export interface RegionFile {
   ev: AcademyEvent[];
   /** 소식을 어떻게 만들었는지: diff = 지난 파일과 비교, estbl = 비교할 파일이 없어 최근 개원일로 */
   evBase: 'diff' | 'estbl';
+  /** 유치원. 예전 파일이나 받지 못한 동네는 빈 배열 */
+  kg: Kinder[];
+}
+
+/** 학교 급식·학사일정(동네마다 따로 둔 파일 d/<id>.json) */
+export interface DailyFile {
+  v: 1;
+  id: string;
+  /** 만든 날 YYYY-MM-DD */
+  date: string;
+  /** 학교 코드 → [[YYYYMMDD, 메뉴 목록]] (중식) */
+  meal: Record<string, [string, string[]][]>;
+  /** 학교 코드 → [[시작 YYYYMMDD, 끝 YYYYMMDD, 행사 이름]] */
+  cal: Record<string, [string, string, string][]>;
 }
 
 export interface RegionEntry {
@@ -145,6 +198,10 @@ function parseSchool(raw: unknown): School | null {
   const g = raw.g;
   if (!i || !m || (g !== 'e' && g !== 'm' && g !== 'h')) return null;
   const school: School = { i, m, g, d: str(raw.d) };
+  for (const key of ['a', 't', 'f', 'c'] as const) {
+    const value = str(raw[key]);
+    if (value) school[key] = value;
+  }
   const y = coord(raw.y, 33, 39);
   const x = coord(raw.x, 124, 132);
   if (y !== undefined && x !== undefined) {
@@ -152,6 +209,45 @@ function parseSchool(raw: unknown): School | null {
     school.x = x;
   }
   return school;
+}
+
+function num(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function five(value: unknown): [number, number, number, number, number] {
+  const arr = Array.isArray(value) ? value : [];
+  return [0, 1, 2, 3, 4].map((i) => Math.max(0, Math.round(num(arr[i])))) as [number, number, number, number, number];
+}
+
+function parseKinder(raw: unknown): Kinder | null {
+  if (!isObj(raw)) return null;
+  const i = str(raw.i);
+  const m = str(raw.m);
+  if (!i || !m) return null;
+  const kinder: Kinder = {
+    i,
+    m,
+    f: str(raw.f),
+    a: str(raw.a),
+    t: str(raw.t),
+    o: str(raw.o),
+    e: str(raw.e),
+    c: five(raw.c),
+    p: five(raw.p),
+    q: Math.max(0, Math.round(num(raw.q))),
+    b: Math.round(num(raw.b, -1)),
+    l: str(raw.l),
+    k: Math.round(num(raw.k, -1)),
+    w: str(raw.w),
+  };
+  const y = coord(raw.y, 33, 39);
+  const x = coord(raw.x, 124, 132);
+  if (y !== undefined && x !== undefined) {
+    kinder.y = y;
+    kinder.x = x;
+  }
+  return kinder;
 }
 
 function parseEvent(raw: unknown): AcademyEvent | null {
@@ -190,7 +286,40 @@ export function parseRegionFile(raw: unknown): RegionFile | null {
     sc: list(raw.sc, parseSchool),
     ev: list(raw.ev, parseEvent),
     evBase: raw.evBase === 'diff' ? 'diff' : 'estbl',
+    kg: list(raw.kg, parseKinder),
   };
+}
+
+const YMD = /^\d{8}$/;
+
+/** 급식·학사일정 파일. 틀린 줄은 빼고 읽는다 */
+export function parseDailyFile(raw: unknown): DailyFile | null {
+  if (!isObj(raw) || raw.v !== 1) return null;
+  const id = str(raw.id);
+  const date = str(raw.date);
+  if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const meal: DailyFile['meal'] = {};
+  if (isObj(raw.meal)) {
+    for (const [code, days] of Object.entries(raw.meal)) {
+      const rows = list(days, (day): [string, string[]] | null => {
+        if (!Array.isArray(day) || !YMD.test(str(day[0])) || !Array.isArray(day[1])) return null;
+        const dishes = day[1].filter((d): d is string => typeof d === 'string' && d.length > 0);
+        return dishes.length > 0 ? [str(day[0]), dishes] : null;
+      });
+      if (rows.length > 0) meal[code] = rows;
+    }
+  }
+  const cal: DailyFile['cal'] = {};
+  if (isObj(raw.cal)) {
+    for (const [code, events] of Object.entries(raw.cal)) {
+      const rows = list(events, (event): [string, string, string] | null => {
+        if (!Array.isArray(event) || !YMD.test(str(event[0])) || !YMD.test(str(event[1])) || !str(event[2])) return null;
+        return [str(event[0]), str(event[1]), str(event[2])];
+      });
+      if (rows.length > 0) cal[code] = rows;
+    }
+  }
+  return { v: 1, id, date, meal, cal };
 }
 
 export function parseIndexFile(raw: unknown): IndexFile | null {

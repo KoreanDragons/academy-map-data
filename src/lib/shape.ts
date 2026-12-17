@@ -1,5 +1,5 @@
 import { regionId } from './region.ts';
-import type { Academy, AcademyEvent, RegionFile, School, SchoolGrade } from './region.ts';
+import type { Academy, AcademyEvent, Kinder, RegionFile, School, SchoolGrade } from './region.ts';
 
 /**
  * 나이스 응답 한 줄을 앱 파일 형식으로 바꾸고, 지난 파일과 비교해 소식을 만든다.
@@ -25,12 +25,12 @@ export function extractDong(detail: string): string {
   return '';
 }
 
-/** 전화번호가 쓸 만한지. 0000이나 0 하나로 채운 값, 숫자가 모자란 값은 버린다 */
+/** 전화번호가 쓸 만한지. 0000이나 0 하나로 채운 값("02-000-0000"처럼 국번 뒤가 모두 0인 값 포함), 숫자가 모자란 값은 버린다 */
 export function cleanPhone(raw: string): string {
   const tel = raw.trim();
   const digits = tel.replace(/\D/g, '');
   if (digits.length < 9 || digits.length > 11) return '';
-  if (/^0+$/.test(digits) || /0000-?0000$/.test(tel) || /^0{2,}/.test(digits)) return '';
+  if (/^0+$/.test(digits) || /0000-?0000$/.test(tel) || /^0{2,}/.test(digits) || /0{7}$/.test(digits)) return '';
   if (!/^0\d/.test(digits)) return '';
   return tel;
 }
@@ -80,7 +80,167 @@ export function shapeSchool(row: Row): School | null {
   const i = s(row, 'SD_SCHUL_CODE');
   const m = s(row, 'SCHUL_NM');
   if (!g || !i || !m || m.startsWith('(가칭)')) return null;
-  return { i, m, g, d: extractDong(s(row, 'ORG_RDNDA')) };
+  const school: School = { i, m, g, d: extractDong(s(row, 'ORG_RDNDA')) };
+  const address = s(row, 'ORG_RDNMA');
+  const tel = cleanPhone(s(row, 'ORG_TELNO'));
+  const fond = s(row, 'FOND_SC_NM');
+  const coedu = s(row, 'COEDU_SC_NM').replace('남여공학', '남녀공학');
+  if (address) school.a = address;
+  if (tel) school.t = tel;
+  if (fond) school.f = fond;
+  if (coedu) school.c = coedu;
+  return school;
+}
+
+// ---------- 유치원(유치원알리미 공시) ----------
+
+function n(row: Row | undefined, key: string): number {
+  if (!row) return 0;
+  const value = Number(s(row, key));
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+/** 유치원알리미 시도 이름 → 앱의 시·도 짧은 이름. 모르는 이름이면 빈 글 */
+export function sidoShort(name: string): string {
+  const pairs: [string, string][] = [
+    ['서울', '서울'], ['부산', '부산'], ['대구', '대구'], ['인천', '인천'], ['광주', '광주'], ['대전', '대전'], ['울산', '울산'],
+    ['세종', '세종'], ['경기', '경기'], ['강원', '강원'], ['충청북', '충북'], ['충북', '충북'], ['충청남', '충남'], ['충남', '충남'],
+    ['전라북', '전북'], ['전북', '전북'], ['전라남', '전남'], ['전남', '전남'], ['경상북', '경북'], ['경북', '경북'],
+    ['경상남', '경남'], ['경남', '경남'], ['제주', '제주'],
+  ];
+  const t = name.trim();
+  return pairs.find(([head]) => t.startsWith(head))?.[1] ?? '';
+}
+
+/** 유치원알리미 "시도시군구코드" 표(HTML)에서 [시·도 짧은 이름, 시도코드, 시군구 이름, 시군구코드] 줄을 뽑는다 */
+export function parseSggTable(html: string): { sido: string; sidoCode: string; sgg: string; sggCode: string }[] {
+  const cells = [...html.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]*>/g, '').trim());
+  const out: { sido: string; sidoCode: string; sgg: string; sggCode: string }[] = [];
+  for (let i = 0; i + 3 < cells.length; i += 4) {
+    const [sidoName, sidoCode, sgg, sggCode] = cells.slice(i, i + 4);
+    const sido = sidoShort(sidoName);
+    if (sido && /^\d{2}$/.test(sidoCode) && /^\d{5}$/.test(sggCode)) out.push({ sido, sidoCode, sgg, sggCode });
+  }
+  return out;
+}
+
+/** 공시 차수(YYYYT)를 반년 단위 수로: 20262 → 2026*2+1 */
+function timingIndex(w: string): number {
+  return /^\d{5}$/.test(w) ? Number(w.slice(0, 4)) * 2 + (Number(w[4]) - 1) : -1;
+}
+
+/**
+ * 가장 최근 공시보다 1년 넘게 묵은 유치원은 문을 닫았거나 공시를 멈춘 곳일 수 있어 뺀다.
+ * latest 는 같은 응답에서 가장 큰 공시 차수.
+ */
+export function isRecentDisclosure(w: string, latest: string): boolean {
+  const a = timingIndex(w);
+  const b = timingIndex(latest);
+  return a >= 0 && b >= 0 && b - a <= 2;
+}
+
+/** 유치원알리미 일반현황 한 줄과(있으면) 통학차량·급식·방과후 줄을 앱 형식으로 */
+export function shapeKinder(basic: Row, extra: { bus?: Row; meal?: Row; after?: Row } = {}): Kinder | null {
+  const i = s(basic, 'kindercode');
+  const m = s(basic, 'kindername');
+  if (!i || !m) return null;
+  const kinder: Kinder = {
+    i,
+    m,
+    f: s(basic, 'establish'),
+    a: s(basic, 'addr'),
+    t: cleanPhone(s(basic, 'telno')),
+    o: s(basic, 'opertime'),
+    e: /^\d{8}$/.test(s(basic, 'odate')) ? s(basic, 'odate') : '',
+    c: [n(basic, 'clcnt3'), n(basic, 'clcnt4'), n(basic, 'clcnt5'), n(basic, 'mixclcnt'), n(basic, 'shclcnt')],
+    p: [n(basic, 'ppcnt3'), n(basic, 'ppcnt4'), n(basic, 'ppcnt5'), n(basic, 'mixppcnt'), n(basic, 'shppcnt')],
+    q: n(basic, 'prmstfcnt'),
+    b: extra.bus ? (s(extra.bus, 'vhcl_oprn_yn') === 'Y' ? Math.max(1, n(extra.bus, 'opra_vhcnt')) : 0) : -1,
+    l: extra.meal ? s(extra.meal, 'mlsr_oprn_way_tp_cd') : '',
+    k: extra.after ? n(extra.after, 'inor_clcnt') + n(extra.after, 'pm_rrgn_clcnt') : -1,
+    w: s(basic, 'pbnttmng'),
+  };
+  const y = Math.round(Number(s(basic, 'lttdcdnt')) * 1e5) / 1e5;
+  const x = Math.round(Number(s(basic, 'lngtcdnt')) * 1e5) / 1e5;
+  if (y >= 33 && y <= 39 && x >= 124 && x <= 132) {
+    kinder.y = y;
+    kinder.x = x;
+  }
+  return kinder;
+}
+
+// ---------- 급식·학사일정(나이스) ----------
+
+/** 날짜 YYYY-MM-DD 에 days 를 더한 YYYYMMDD */
+function addDaysYmd(date: string, days: number): string {
+  const t = Date.parse(`${date}T00:00:00Z`) + days * 86_400_000;
+  return new Date(t).toISOString().slice(0, 10).replaceAll('-', '');
+}
+
+/** 급식을 받는 기간: 이번 주 월요일부터 다음 주 금요일까지(YYYYMMDD). date는 오늘 YYYY-MM-DD */
+export function mealWindow(date: string): [string, string] {
+  const day = new Date(`${date}T00:00:00Z`).getUTCDay(); // 0 = 일
+  const toMonday = day === 0 ? -6 : 1 - day;
+  return [addDaysYmd(date, toMonday), addDaysYmd(date, toMonday + 11)];
+}
+
+/** 학사일정을 받는 기간: 오늘부터 60일 */
+export function calendarWindow(date: string): [string, string] {
+  return [addDaysYmd(date, 0), addDaysYmd(date, 60)];
+}
+
+/** 급식 메뉴 글 "칼슘찹쌀밥 <br/>굴미역국 (5.6.18)" → ["칼슘찹쌀밥", "굴미역국"]. 알레르기 번호와 [행사] 표시는 뺀다 */
+export function cleanDishes(text: string): string[] {
+  return text
+    .split(/<br\s*\/?>/i)
+    .map((dish) =>
+      dish
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/\(\s*[\d.,\s]+\)/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[\d.]+$/g, '')
+        .trim(),
+    )
+    .filter((dish) => dish.length > 0 && dish.length <= 40);
+}
+
+/** 나이스 급식 응답 → [[YYYYMMDD, 메뉴]] 중식만, 날짜순 */
+export function mealDays(rows: readonly Row[]): [string, string[]][] {
+  const out: [string, string[]][] = [];
+  for (const row of rows) {
+    if (s(row, 'MMEAL_SC_NM') !== '중식') continue;
+    const ymd = s(row, 'MLSV_YMD');
+    const dishes = cleanDishes(s(row, 'DDISH_NM'));
+    if (/^\d{8}$/.test(ymd) && dishes.length > 0) out.push([ymd, dishes]);
+  }
+  return out.sort((a, b) => (a[0] < b[0] ? -1 : 1));
+}
+
+function gapDays(fromYmd: string, toYmd: string): number {
+  const p = (v: string) => Date.parse(`${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}T00:00:00Z`);
+  return Math.round((p(toYmd) - p(fromYmd)) / 86_400_000);
+}
+
+/** 학사일정 응답 → [[시작, 끝, 이름]]. 토요휴업일과 공휴일은 빼고, 날마다 적힌 같은 행사(방학 등)는 한 줄로 묶는다 */
+export function calendarRanges(rows: readonly Row[], max = 12): [string, string, string][] {
+  const days = rows
+    .map((row) => ({ ymd: s(row, 'AA_YMD'), name: s(row, 'EVENT_NM').replace(/\s+/g, ' '), kind: s(row, 'SBTR_DD_SC_NM') }))
+    .filter((d) => /^\d{8}$/.test(d.ymd) && d.name && d.name !== '토요휴업일' && d.kind !== '공휴일')
+    .sort((a, b) => (a.ymd < b.ymd ? -1 : a.ymd > b.ymd ? 1 : 0));
+  const out: [string, string, string][] = [];
+  const open = new Map<string, [string, string, string]>();
+  for (const d of days) {
+    const last = open.get(d.name);
+    if (last && gapDays(last[1], d.ymd) <= 3) {
+      last[1] = d.ymd;
+      continue;
+    }
+    const range: [string, string, string] = [d.ymd, d.ymd, d.name];
+    open.set(d.name, range);
+    out.push(range);
+  }
+  return out.slice(0, max);
 }
 
 /**

@@ -7,13 +7,30 @@
 // - 좌표: 환경변수 KAKAO_REST_KEY 가 있으면 도로명 주소를 좌표로 바꾼다. 결과는 <폴더>/geo-cache.json 에 남겨
 //   다음 실행에서 다시 묻지 않는다. 키가 없으면 좌표 없이 만든다(앱은 학교와 같은 동의 학원을 보여 준다).
 // - 교육청 하나를 받다 실패하거나 학원 수가 지난번보다 10% 넘게 줄면 그 교육청은 지난 파일을 그대로 둔다.
+// - 유치원: 환경변수 KINDER_API_KEY(유치원알리미 Open API)가 있으면 시군구마다 일반현황·통학차량·급식·방과후를 받아
+//   동네 파일의 kg 에 넣는다. 한 시·도에서 한 번이라도 실패하면 그 시·도는 지난 파일의 유치원을 그대로 쓴다.
+// - 급식·학사일정: 학교마다 나이스에 물어 d/<id>.json 을 만든다(이번 주~다음 주 중식, 오늘부터 60일 학사일정).
+//   --no-daily 로 건너뛴다. 동네에서 절반 넘게 실패하면 그 동네는 지난 파일을 둔다.
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { OFFICES, regionId } from '../src/lib/region.ts';
-import { buildEvents, looksBroken, shapeAcademy, shapeSchool, zoneOfAddress } from '../src/lib/shape.ts';
+import {
+  buildEvents,
+  calendarRanges,
+  calendarWindow,
+  isRecentDisclosure,
+  looksBroken,
+  mealDays,
+  mealWindow,
+  parseSggTable,
+  shapeAcademy,
+  shapeKinder,
+  shapeSchool,
+  zoneOfAddress,
+} from '../src/lib/shape.ts';
 import { parseRegionFile } from '../src/lib/region.ts';
 import { marketSummary } from '../src/lib/market.ts';
 
@@ -47,6 +64,9 @@ if (!KEY) {
   process.exit(1);
 }
 const KAKAO = env('KAKAO_REST_KEY');
+const KG_KEY = env('KINDER_API_KEY');
+const NO_KINDER = process.argv.includes('--no-kinder');
+const NO_DAILY = process.argv.includes('--no-daily');
 const ONLY = arg('only')?.split(',');
 const ZONE = arg('zone');
 const GEO_LIMIT = Number(arg('geo-limit') ?? 90000);
@@ -100,6 +120,101 @@ async function neisAll(service, params) {
   return rows;
 }
 
+/** 할 일을 limit 개씩 동시에 돌린다 */
+async function pool(items, limit, work) {
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      await work(item);
+    }
+  });
+  await Promise.all(runners);
+}
+
+// ---------- 유치원알리미 ----------
+
+/** 유치원알리미 API 한 번. 실패하면 예외 */
+async function kgCall(name, sidoCode, sggCode) {
+  const url = `https://e-childschoolinfo.moe.go.kr/api/notice/${name}.do?key=${encodeURIComponent(KG_KEY)}&sidoCode=${sidoCode}&sggCode=${sggCode}`;
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (json.status !== 'SUCCESS') throw new Error(`${name} ${json.status}`);
+      return Array.isArray(json.kinderInfo) ? json.kinderInfo : [];
+    } catch (error) {
+      lastError = error;
+      await sleep(1500 * (attempt + 1));
+    }
+  }
+  throw new Error(String(lastError?.message ?? lastError).replaceAll(KG_KEY, '***'));
+}
+
+let sggTable = null;
+async function loadSggTable() {
+  if (sggTable) return sggTable;
+  const res = await fetch('https://e-childschoolinfo.moe.go.kr/openApi/sidoSigunguCode.do', { signal: AbortSignal.timeout(60_000) });
+  if (!res.ok) throw new Error(`시군구 코드표 HTTP ${res.status}`);
+  sggTable = parseSggTable(await res.text());
+  if (sggTable.length < 200) throw new Error(`시군구 코드표가 짧아요: ${sggTable.length}줄`);
+  return sggTable;
+}
+
+/** 시·도 하나의 유치원을 받아 시군구 이름(zoneNames 중)별로 나눈다. 실패하면 null */
+async function kindersOf(sido, zoneNames) {
+  const table = await loadSggTable();
+  const rows = table.filter((row) => row.sido === sido && (!ZONE || row.sgg.includes(ZONE)));
+  const byZone = new Map();
+  for (const row of rows) {
+    const [basic, bus, meal, after] = await Promise.all(
+      ['basicInfo2', 'schoolBus', 'schoolMeal', 'afterSchoolPresent'].map((name) => kgCall(name, row.sidoCode, row.sggCode)),
+    );
+    const index = (list) => new Map(list.map((item) => [item.kindercode, item]));
+    const [busOf, mealOf, afterOf] = [index(bus), index(meal), index(after)];
+    const latest = basic.reduce((max, item) => (String(item.pbnttmng ?? '') > max ? String(item.pbnttmng) : max), '');
+    for (const item of basic) {
+      if (!isRecentDisclosure(String(item.pbnttmng ?? ''), latest)) continue;
+      const kinder = shapeKinder(item, { bus: busOf.get(item.kindercode), meal: mealOf.get(item.kindercode), after: afterOf.get(item.kindercode) });
+      const zone = kinder && zoneOfAddress(kinder.a, zoneNames);
+      if (!kinder || !zone) continue;
+      if (!byZone.has(zone)) byZone.set(zone, new Map());
+      byZone.get(zone).set(kinder.i, kinder);
+    }
+  }
+  return new Map([...byZone].map(([zone, map]) => [zone, [...map.values()].sort((a, b) => a.m.localeCompare(b.m, 'ko'))]));
+}
+
+// ---------- 급식·학사일정 ----------
+
+const [MEAL_FROM, MEAL_TO] = mealWindow(TODAY);
+const [CAL_FROM, CAL_TO] = calendarWindow(TODAY);
+
+/** 동네 학교들의 급식·학사일정. 절반 넘게 실패하면 null */
+async function dailyOf(office, schools) {
+  const meal = {};
+  const cal = {};
+  let failed = 0;
+  await pool(schools, 6, async (school) => {
+    try {
+      const [meals, events] = await Promise.all([
+        neisAll('mealServiceDietInfo', { ATPT_OFCDC_SC_CODE: office, SD_SCHUL_CODE: school.i, MLSV_FROM_YMD: MEAL_FROM, MLSV_TO_YMD: MEAL_TO }),
+        neisAll('SchoolSchedule', { ATPT_OFCDC_SC_CODE: office, SD_SCHUL_CODE: school.i, AA_FROM_YMD: CAL_FROM, AA_TO_YMD: CAL_TO }),
+      ]);
+      const days = mealDays(meals);
+      const ranges = calendarRanges(events);
+      if (days.length > 0) meal[school.i] = days;
+      if (ranges.length > 0) cal[school.i] = ranges;
+    } catch {
+      failed += 1;
+    }
+  });
+  return schools.length > 0 && failed > schools.length / 2 ? null : { meal, cal, failed };
+}
+
 // ---------- 좌표 ----------
 
 const geoFile = path.join(OUT, 'geo-cache.json');
@@ -134,6 +249,7 @@ async function geocode(address) {
 // ---------- 만들기 ----------
 
 await mkdir(path.join(OUT, 'r'), { recursive: true });
+await mkdir(path.join(OUT, 'd'), { recursive: true });
 
 const prevIndexFile = path.join(OUT, 'index.json');
 const prevIndex = existsSync(prevIndexFile) ? JSON.parse(await readFile(prevIndexFile, 'utf8')) : null;
@@ -150,6 +266,9 @@ async function readPrev(id) {
 }
 
 const log = [];
+let kinderCount = 0;
+let dailySchools = 0;
+let dailyFailed = 0;
 for (const [office, sido] of Object.entries(OFFICES)) {
   if (ONLY && !ONLY.includes(office)) continue;
   let academyRows;
@@ -173,6 +292,15 @@ for (const [office, sido] of Object.entries(OFFICES)) {
     zones.get(zone).roads.set(academy.n, String(row.FA_RDNMA ?? '').trim());
   }
   const zoneNames = [...zones.keys()];
+
+  let kinders = null;
+  if (KG_KEY && !NO_KINDER) {
+    try {
+      kinders = await kindersOf(sido, zoneNames);
+    } catch (error) {
+      log.push(`${sido}: 유치원 받기 실패, 지난 파일의 유치원 유지 (${error.message})`);
+    }
+  }
   for (const row of schoolRows) {
     const school = shapeSchool(row);
     const zone = school && zoneOfAddress(String(row.ORG_RDNMA ?? ''), zoneNames);
@@ -201,8 +329,20 @@ for (const [office, sido] of Object.entries(OFFICES)) {
     group.academies.sort((a, b) => a.m.localeCompare(b.m, 'ko'));
     schools.sort((a, b) => a.m.localeCompare(b.m, 'ko'));
     const { ev, evBase } = buildEvents(prev, group.academies, TODAY);
-    const file = { v: 1, id, s: sido, name: zone, date: TODAY, ac: group.academies, sc: schools, ev, evBase };
+    const kg = kinders ? (kinders.get(zone) ?? []) : (prev?.kg ?? []);
+    const file = { v: 1, id, s: sido, name: zone, date: TODAY, ac: group.academies, sc: schools, ev, evBase, kg };
     await writeFile(path.join(OUT, 'r', `${id}.json`), JSON.stringify(file));
+    if (!NO_DAILY) {
+      const daily = await dailyOf(office, schools);
+      if (daily) {
+        await writeFile(path.join(OUT, 'd', `${id}.json`), JSON.stringify({ v: 1, id, date: TODAY, meal: daily.meal, cal: daily.cal }));
+        dailyFailed += daily.failed;
+        dailySchools += schools.length;
+      } else {
+        log.push(`${sido} ${zone}: 급식·학사일정 절반 넘게 실패, 지난 파일 유지`);
+      }
+    }
+    kinderCount += kg.length;
     entries.set(id, { i: id, s: sido, n: zone, a: group.academies.length });
   }
   log.push(`${sido}: 학원 ${academyRows.length}곳, 학교 ${schoolRows.length}곳, 시군구 ${zones.size}개`);
@@ -228,3 +368,6 @@ if (KAKAO || Object.keys(geo).length > 0) await writeFile(geoFile, JSON.stringif
 
 console.log(log.join('\n'));
 console.log(`동네 ${regions.length}개, 좌표 새로 물어본 주소 ${geoAsked}개${KAKAO ? '' : ' (KAKAO_REST_KEY 없음: 좌표 없이 만듦)'}`);
+console.log(
+  `유치원 ${kinderCount}곳${KG_KEY ? '' : ' (KINDER_API_KEY 없음: 지난 파일 유지)'}, 급식·학사일정 학교 ${dailySchools}곳 중 실패 ${dailyFailed}곳${NO_DAILY ? ' (건너뜀)' : ''}`,
+);

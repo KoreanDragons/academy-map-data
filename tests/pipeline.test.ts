@@ -4,9 +4,25 @@ import { test } from 'node:test';
 // 데이터 계산(교습비 쪼개기·시세·소식·나이스 응답 바꾸기). SDK를 쓰지 않아 데이터 저장소에서도 그대로 돈다.
 import { classifyFees, gradeOf, parseFeeText, subjectOf } from '../src/lib/fee.ts';
 import { academyPrice, formatWon, marketStats } from '../src/lib/market.ts';
-import { parseIndexFile, parseRegionFile } from '../src/lib/region.ts';
+import { parseDailyFile, parseIndexFile, parseRegionFile } from '../src/lib/region.ts';
 import type { Academy, RegionFile } from '../src/lib/region.ts';
-import { buildEvents, cleanPhone, extractDong, looksBroken, pausedSince, shapeAcademy, shapeSchool, zoneOfAddress } from '../src/lib/shape.ts';
+import {
+  buildEvents,
+  calendarRanges,
+  cleanDishes,
+  cleanPhone,
+  extractDong,
+  isRecentDisclosure,
+  looksBroken,
+  mealDays,
+  mealWindow,
+  parseSggTable,
+  pausedSince,
+  shapeAcademy,
+  shapeKinder,
+  shapeSchool,
+  zoneOfAddress,
+} from '../src/lib/shape.ts';
 import { percentileOf, positionWord, priceStats } from '../src/lib/stats.ts';
 
 function academy(n: string, over: Partial<Academy> = {}): Academy {
@@ -177,6 +193,9 @@ test('전화번호는 비었거나 0000이면 버린다', () => {
   assert.equal(cleanPhone('02-0000-0000'), '');
   assert.equal(cleanPhone('000-000-0000'), '');
   assert.equal(cleanPhone('null'), '');
+  assert.equal(cleanPhone('02-000-0000'), '', '국번 뒤가 모두 0인 가짜 번호');
+  assert.equal(cleanPhone('020-000-0000'), '');
+  assert.equal(cleanPhone('02-700-0000'), '02-700-0000');
   assert.equal(cleanPhone('02-558-6799'), '02-558-6799');
   assert.equal(cleanPhone('010-5435-5177'), '010-5435-5177');
 });
@@ -248,4 +267,125 @@ test('동네 파일은 형식을 검사하고 틀린 학원은 뺀다', () => {
   assert.equal(file.ac[1].y, undefined, '범위 밖 좌표는 버린다');
   assert.equal(parseIndexFile({ v: 1, date: '2026-12-14', regions: [] }), null);
   assert.equal(parseIndexFile({ v: 1, date: '2026-12-14', regions: [{ i: 'B10-1a2b3c4d', s: '서울', n: '강남구', a: 3447 }] })?.regions.length, 1);
+});
+
+// ---------- v2: 학교·유치원 ----------
+
+test('학교 줄에 주소·전화·설립·공학을 담는다', () => {
+  const school = shapeSchool({
+    SCHUL_KND_SC_NM: '고등학교',
+    SD_SCHUL_CODE: '7010057',
+    SCHUL_NM: '가락고등학교',
+    ORG_RDNMA: '서울특별시 송파구 송이로 42',
+    ORG_RDNDA: '(송파동,가락고등학교)',
+    ORG_TELNO: '02-416-4658',
+    FOND_SC_NM: '공립',
+    COEDU_SC_NM: '남여공학',
+  });
+  assert.deepEqual(school, { i: '7010057', m: '가락고등학교', g: 'h', d: '송파동', a: '서울특별시 송파구 송이로 42', t: '02-416-4658', f: '공립', c: '남녀공학' });
+});
+
+test('유치원알리미 줄을 유치원으로 바꾼다', () => {
+  const basic = {
+    kindercode: 'abc-1',
+    kindername: '호수유치원',
+    establish: '사립(사인)',
+    addr: '대구광역시 동구 팔공로68길 4-5',
+    telno: '053-981-6666',
+    opertime: '07시00분~19시00분',
+    odate: '20130301',
+    clcnt3: '0', clcnt4: '0', clcnt5: '1', mixclcnt: '7', shclcnt: '0',
+    ppcnt3: '0', ppcnt4: '0', ppcnt5: '21', mixppcnt: '142', shppcnt: '0',
+    prmstfcnt: '194',
+    pbnttmng: '20262',
+    lttdcdnt: '35.9295412712099',
+    lngtcdnt: '128.642886058257',
+  };
+  const kinder = shapeKinder(basic, { bus: { vhcl_oprn_yn: 'Y', opra_vhcnt: '3' }, meal: { mlsr_oprn_way_tp_cd: '직영' }, after: { inor_clcnt: '1', pm_rrgn_clcnt: '4' } });
+  assert.deepEqual(kinder, {
+    i: 'abc-1', m: '호수유치원', f: '사립(사인)', a: '대구광역시 동구 팔공로68길 4-5', t: '053-981-6666', o: '07시00분~19시00분', e: '20130301',
+    c: [0, 0, 1, 7, 0], p: [0, 0, 21, 142, 0], q: 194, b: 3, l: '직영', k: 5, w: '20262', y: 35.92954, x: 128.64289,
+  });
+  const bare = shapeKinder({ ...basic, telno: '000-000-0000', lttdcdnt: '', lngtcdnt: '' });
+  assert.equal(bare?.t, '');
+  assert.equal(bare?.b, -1);
+  assert.equal(bare?.k, -1);
+  assert.equal(bare?.y, undefined);
+  assert.equal(shapeKinder({ kindername: '이름만' }), null);
+});
+
+test('1년 넘게 묵은 공시는 뺀다', () => {
+  assert.equal(isRecentDisclosure('20262', '20262'), true);
+  assert.equal(isRecentDisclosure('20252', '20262'), true);
+  assert.equal(isRecentDisclosure('20251', '20262'), false);
+  assert.equal(isRecentDisclosure('', '20262'), false);
+});
+
+test('시도시군구 코드표를 읽는다', () => {
+  const html = '<table><tr><td> 서울특별시 </td><td>11</td><td>강남구</td><td>11680</td></tr><tr><td>전북특별자치도</td><td>52</td><td>전주시</td><td>52110</td></tr><tr><td>모름</td><td>99</td><td>x</td><td>99999</td></tr></table>';
+  assert.deepEqual(parseSggTable(html), [
+    { sido: '서울', sidoCode: '11', sgg: '강남구', sggCode: '11680' },
+    { sido: '전북', sidoCode: '52', sgg: '전주시', sggCode: '52110' },
+  ]);
+});
+
+test('급식 메뉴에서 알레르기 번호와 행사 표시를 뺀다', () => {
+  assert.deepEqual(cleanDishes('[12월생일자의날] 칼슘강화찹쌀밥 <br/>굴미역국 (5.6.18)<br/>배추김치 (9)<br/>황금향 [가람-뽑기이벤트] '), ['칼슘강화찹쌀밥', '굴미역국', '배추김치', '황금향']);
+  assert.deepEqual(cleanDishes('현미밥<br/>된장국5.6.13.<br/>진미채볶음.  <br/>'), ['현미밥', '된장국', '진미채볶음']);
+  assert.deepEqual(
+    mealDays([
+      { MLSV_YMD: '20261216', MMEAL_SC_NM: '중식', DDISH_NM: '밥<br/>국 (5)' },
+      { MLSV_YMD: '20261215', MMEAL_SC_NM: '석식', DDISH_NM: '저녁' },
+      { MLSV_YMD: '20261215', MMEAL_SC_NM: '중식', DDISH_NM: '카레' },
+    ]),
+    [
+      ['20261215', ['카레']],
+      ['20261216', ['밥', '국']],
+    ],
+  );
+});
+
+test('급식 기간은 이번 주 월요일부터 다음 주 금요일까지', () => {
+  assert.deepEqual(mealWindow('2026-12-14'), ['20261214', '20261225']); // 월요일
+  assert.deepEqual(mealWindow('2026-12-17'), ['20261214', '20261225']); // 목요일
+  assert.deepEqual(mealWindow('2026-12-20'), ['20261214', '20261225']); // 일요일
+});
+
+test('학사일정: 토요휴업일·공휴일을 빼고 방학은 한 줄로', () => {
+  const rows = [
+    { AA_YMD: '20261217', EVENT_NM: '기말고사(1,2)', SBTR_DD_SC_NM: '해당없음' },
+    { AA_YMD: '20261219', EVENT_NM: '토요휴업일', SBTR_DD_SC_NM: '휴업일' },
+    { AA_YMD: '20261225', EVENT_NM: '성탄절', SBTR_DD_SC_NM: '공휴일' },
+    { AA_YMD: '20261231', EVENT_NM: '방학식', SBTR_DD_SC_NM: '해당없음' },
+    { AA_YMD: '20270101', EVENT_NM: '겨울방학', SBTR_DD_SC_NM: '휴업일' },
+    { AA_YMD: '20270102', EVENT_NM: '겨울방학', SBTR_DD_SC_NM: '휴업일' },
+    { AA_YMD: '20270105', EVENT_NM: '겨울방학', SBTR_DD_SC_NM: '휴업일' },
+    { AA_YMD: '20261218', EVENT_NM: '기말고사(1,2)', SBTR_DD_SC_NM: '해당없음' },
+  ];
+  assert.deepEqual(calendarRanges(rows), [
+    ['20261217', '20261218', '기말고사(1,2)'],
+    ['20261231', '20261231', '방학식'],
+    ['20270101', '20270105', '겨울방학'],
+  ]);
+});
+
+test('동네 파일의 유치원과 급식 파일을 읽는다', () => {
+  const file = parseRegionFile({
+    v: 1, id: 'B10-1a2b3c4d', s: '서울', name: '강남구', date: '2026-12-14', ac: [], sc: [{ i: '1', m: '가학교', g: 'e', d: '', a: '주소', t: '02-111-2222' }], ev: [], evBase: 'diff',
+    kg: [{ i: 'k1', m: '가유치원', f: '공립(병설)', c: [1, 1, 1, 0, 0], p: [10, 12, 'x'], q: 60, b: 0, k: 2, w: '20262' }, { m: '코드 없음' }],
+  });
+  assert.equal(file?.kg.length, 1);
+  assert.deepEqual(file?.kg[0].p, [10, 12, 0, 0, 0]);
+  assert.equal(file?.sc[0].a, '주소');
+  const old = parseRegionFile({ v: 1, id: 'B10-1a2b3c4d', s: '서울', name: '강남구', date: '2026-12-14', ac: [], sc: [], ev: [], evBase: 'diff' });
+  assert.deepEqual(old?.kg, []);
+
+  const daily = parseDailyFile({
+    v: 1, id: 'B10-1a2b3c4d', date: '2026-12-14',
+    meal: { '7010057': [['20261215', ['밥', '국']], ['bad', ['x']], ['20261216', []]] },
+    cal: { '7010057': [['20261217', '20261218', '기말고사'], ['20261219', '20261219', '']] },
+  });
+  assert.deepEqual(daily?.meal['7010057'], [['20261215', ['밥', '국']]]);
+  assert.deepEqual(daily?.cal['7010057'], [['20261217', '20261218', '기말고사']]);
+  assert.equal(parseDailyFile({ v: 2 }), null);
 });

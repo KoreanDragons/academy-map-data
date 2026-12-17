@@ -1,6 +1,6 @@
 import { GRADES, SUBJECT_CHIPS } from '../content/subjects.ts';
 import type { GradeId, SubjectId } from '../content/subjects.ts';
-import { classifyFees, subjectFromCourse } from './fee.ts';
+import { classifyFees, parseFeeText, subjectFromCourse } from './fee.ts';
 import type { Academy } from './region.ts';
 import { median, priceStats } from './stats.ts';
 import type { PriceStats } from './stats.ts';
@@ -42,6 +42,43 @@ export function marketStats(academies: readonly Academy[], subject: SubjectId, g
 } {
   const rows = marketRows(academies, subject, grade);
   return { stats: priceStats(rows.map((row) => row.price)), count: rows.length };
+}
+
+/** 학원 화면의 교습비 줄. match 는 고른 과목·학년 시세에 들어가는 줄 */
+export interface FeeRow {
+  name: string;
+  won: number;
+  match: boolean;
+}
+
+/** 학원 교습비를 줄마다 나누고, 고른 과목·학년에 들어가는 줄을 표시한다(시세 계산과 같은 규칙) */
+export function feeRows(academy: Academy, subject: SubjectId, grade: GradeFilter): FeeRow[] {
+  const fallback = subjectFromCourse(academy.c);
+  return parseFeeText(academy.p).map((item) => {
+    const [classified] = classifyFees(`${item.name}:${item.won}`, academy.l, fallback);
+    const match = Boolean(classified && classified.subject === subject && (grade === 'all' || classified.grade === grade));
+    return { name: item.name, won: item.won, match };
+  });
+}
+
+/** 학원 한 곳과 견줄 동네 시세: 그 동에 공개한 곳이 충분하면 동, 아니면 시·군·구 전체 */
+export function localMarket(
+  academies: readonly Academy[],
+  dong: string,
+  regionName: string,
+  subject: SubjectId,
+  grade: GradeFilter,
+): { place: string; median: number; n: number } | null {
+  if (dong) {
+    const { stats } = marketStats(
+      academies.filter((a) => a.d === dong),
+      subject,
+      grade,
+    );
+    if (stats) return { place: dong, median: stats.median, n: stats.n };
+  }
+  const { stats } = marketStats(academies, subject, grade);
+  return stats ? { place: regionName, median: stats.median, n: stats.n } : null;
 }
 
 /** 시·도 전체 시세 한 칸: [학원 수, 중간값, 25%, 75%] */
