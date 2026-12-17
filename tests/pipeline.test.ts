@@ -167,9 +167,39 @@ test('지난 파일이 없으면 최근 90일 개원을 소식으로', () => {
   ]);
 });
 
-test('첫 비교 때는 최근 개원 소식을 버린다', () => {
+test('첫 비교 때 달라진 곳이 있으면 최근 개원 소식을 버린다', () => {
   const prev = region([academy('1')], { evBase: 'estbl', ev: [{ w: '2026-12-01', t: 'new', n: '1', m: 'x', d: '' }] });
-  assert.deepEqual(buildEvents(prev, [academy('1')], '2026-12-14').ev, []);
+  const { ev, evBase } = buildEvents(prev, [academy('1'), academy('2')], '2026-12-14');
+  assert.equal(evBase, 'diff');
+  assert.deepEqual(ev.map((e) => [e.t, e.n]), [['new', '2']]);
+});
+
+test('8주 동안 달라진 곳이 없으면 0건 대신 최근 개원을 보여 준다', () => {
+  const now = [academy('1', { e: '20261201' }), academy('2', { e: '20250101' })];
+  const prev = region(now, { evBase: 'estbl' });
+  const { ev, evBase } = buildEvents(prev, now, '2026-12-18');
+  assert.equal(evBase, 'estbl');
+  assert.deepEqual(ev.map((e) => [e.n, e.w]), [['1', '2026-12-01']]);
+  // 지난 비교 소식이 8주 넘게 지나 모두 사라져도 같다
+  const old = region(now, { evBase: 'diff', ev: [{ w: '2026-09-01', t: 'gone', n: '9', m: 'z', d: '' }] });
+  assert.equal(buildEvents(old, now, '2026-12-18').evBase, 'estbl');
+});
+
+test('같은 날 다시 돌려도 그날 찾은 소식이 지워지지 않는다', () => {
+  const prev = region([academy('1'), academy('4')], {
+    date: '2026-12-14',
+    ev: [
+      { w: '2026-12-14', t: 'new', n: '4', m: '학원4', d: '' },
+      { w: '2026-12-07', t: 'gone', n: '9', m: 'a', d: '' },
+    ],
+  });
+  const { ev, evBase } = buildEvents(prev, [academy('1'), academy('4'), academy('5')], '2026-12-14');
+  assert.equal(evBase, 'diff');
+  assert.deepEqual(ev.map((e) => [e.t, e.n, e.w]), [
+    ['new', '4', '2026-12-14'],
+    ['new', '5', '2026-12-14'],
+    ['gone', '9', '2026-12-07'],
+  ]);
 });
 
 test('학원 수가 10% 넘게 줄면 받기 오류로 본다', () => {

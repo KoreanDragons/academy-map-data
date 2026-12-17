@@ -333,7 +333,8 @@ function daysBetween(a: string, b: string): number {
  * 지난 파일과 이번 학원 목록을 비교해 소식을 만든다.
  * - 새 번호 → new, 휴원이 새로 생김 → pause, 사라진 번호 → gone(폐원이라고 단정하지 않는다)
  * - 지난 소식은 EVENT_KEEP_DAYS 동안 남긴다
- * - 지난 파일이 없으면 개원일이 RECENT_OPEN_DAYS 안인 곳을 new 로 넣고 base를 estbl 로 둔다
+ * - 지난 파일이 없거나, 최근 8주 동안 달라진 곳이 하나도 없으면 개원일이 RECENT_OPEN_DAYS 안인 곳을 new 로 넣고 base를 estbl 로 둔다
+ * - 같은 날 다시 돌리면 그날 이미 찾은 소식을 지우지 않는다
  * date는 오늘 YYYY-MM-DD.
  */
 export function buildEvents(
@@ -341,7 +342,7 @@ export function buildEvents(
   current: readonly Academy[],
   date: string,
 ): { ev: AcademyEvent[]; evBase: 'diff' | 'estbl' } {
-  if (!prev) {
+  const recentOpenings = () => {
     const ev: AcademyEvent[] = [];
     for (const academy of current) {
       if (!/^\d{8}$/.test(academy.e)) continue;
@@ -350,8 +351,9 @@ export function buildEvents(
       if (age >= 0 && age <= RECENT_OPEN_DAYS) ev.push({ w: opened, t: 'new', n: academy.n, m: academy.m, d: academy.d });
     }
     ev.sort((a, b) => (a.w < b.w ? 1 : a.w > b.w ? -1 : a.m.localeCompare(b.m)));
-    return { ev, evBase: 'estbl' };
-  }
+    return { ev, evBase: 'estbl' as const };
+  };
+  if (!prev) return recentOpenings();
 
   const before = new Map(prev.ac.map((academy) => [academy.n, academy]));
   const now = new Map(current.map((academy) => [academy.n, academy]));
@@ -364,11 +366,23 @@ export function buildEvents(
   for (const old of prev.ac) {
     if (!now.has(old.n)) fresh.push({ w: date, t: 'gone', n: old.n, m: old.m, d: old.d });
   }
+  // 같은 날 다시 돌리면 지난 파일도 오늘 것이라 비교 결과가 비어 버린다.
+  // 그때는 오늘 이미 찾은 소식을 그대로 두고, 새로 찾은 것만 겹치지 않게 더한다.
+  const sameDay = prev.date === date;
   // 첫 비교 전에 "최근 개원"으로 넣어 둔 소식은 비교 소식과 섞이지 않게 버린다
-  const kept = prev.evBase === 'diff' ? prev.ev.filter((event) => event.w !== date && daysBetween(event.w, date) <= EVENT_KEEP_DAYS) : [];
+  const kept =
+    prev.evBase === 'diff'
+      ? prev.ev.filter((event) => (sameDay || event.w !== date) && daysBetween(event.w, date) <= EVENT_KEEP_DAYS)
+      : [];
+  const seen = new Set(kept.map((event) => `${event.w}|${event.t}|${event.n}`));
+  const added = fresh.filter((event) => !seen.has(`${event.w}|${event.t}|${event.n}`));
+  // 8주 동안 달라진 곳이 하나도 없으면(나이스 자료가 아직 안 바뀐 주 등) 빈 화면 대신 최근 개원을 보여 준다
+  if (added.length === 0 && kept.length === 0) return recentOpenings();
   const order: Record<string, number> = { new: 0, pause: 1, gone: 2 };
-  fresh.sort((a, b) => order[a.t] - order[b.t] || a.m.localeCompare(b.m));
-  return { ev: [...fresh, ...kept], evBase: 'diff' };
+  added.sort((a, b) => order[a.t] - order[b.t] || a.m.localeCompare(b.m));
+  const ev = [...added, ...kept];
+  ev.sort((a, b) => (a.w < b.w ? 1 : a.w > b.w ? -1 : order[a.t] - order[b.t] || a.m.localeCompare(b.m)));
+  return { ev, evBase: 'diff' };
 }
 
 /** 지난 파일에 비해 학원 수가 이만큼보다 많이 줄면 받기 오류로 보고 비교하지 않는다 */
