@@ -189,6 +189,26 @@ test('상세 주소에서 동을 뽑는다', () => {
   assert.equal(extractDong('(종로1가, 어딘가)'), '종로1가');
 });
 
+test('상세 주소의 건물 이름·방향은 동으로 읽지 않는다', () => {
+  // 실제 나이스 주소에서 동 목록에 "정면", "상가동", "청실상가동"이 생겼던 것들
+  assert.equal(extractDong('2층 일부(정면)(대치동)'), '대치동');
+  assert.equal(extractDong('310호(상가동) (봉천동, 벽산블루밍아파트)'), '봉천동');
+  assert.equal(extractDong('203-가호 (청실상가동, 대치동)'), '대치동');
+  assert.equal(extractDong('상가1동 2층 1209호 (행당동, 서울숲리버뷰자이(상가1동))'), '행당동');
+  assert.equal(extractDong('1필지 2층 1호, 5호 (시흥동, 한영상가(나동))'), '시흥동');
+  assert.equal(extractDong('108호(호반써밋판교밸리 226동) (고등동, 호반써밋 판교밸리)'), '고등동');
+  assert.equal(extractDong('2층(구, 나리미술학원자리) (석전동, 나리미술학원)'), '석전동');
+  assert.equal(extractDong('윤중상가 302호(기지리 101-3) (신북면)'), '신북면');
+  assert.equal(extractDong('2층 일부(정면)(노고산동 40-41)'), '노고산동');
+  assert.equal(extractDong('현대상가 112동(에이동) 204호'), '');
+  // 괄호 짝이 안 맞아도 찾는다
+  assert.equal(extractDong('2층일부(201호 (우동)'), '우동');
+  assert.equal(extractDong('201호 일부((가(,(나)일부)(창천동)'), '창천동');
+  // 시골 주소의 리, 숫자가 붙은 가
+  assert.equal(extractDong('(하귀1리)'), '하귀1리');
+  assert.equal(extractDong('(성수동1가,경동목욕탕(경동빌딩))'), '성수동1가');
+});
+
 test('전화번호는 비었거나 0000이면 버린다', () => {
   assert.equal(cleanPhone('02-0000-0000'), '');
   assert.equal(cleanPhone('000-000-0000'), '');

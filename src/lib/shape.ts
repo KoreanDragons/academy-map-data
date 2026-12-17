@@ -13,14 +13,72 @@ function s(row: Row, key: string): string {
   return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
 }
 
-/** "(대치동, 우성아파트)", "(개포동)" 같은 상세 주소 괄호에서 법정동·읍·면을 뽑는다 */
-export function extractDong(detail: string): string {
-  const groups = detail.match(/\(([^()]*)\)/g) ?? [];
-  for (const group of groups) {
-    const first = group.slice(1, -1).split(',')[0].trim();
-    if (/^[가-힣]+[0-9]*(동|읍|면|가|리)$/.test(first) && !/(호|층|관|상가|아파트|빌딩|타운|센터)$/.test(first)) {
-      return first;
+/** 건물 이름에 붙는 말. 이 말이 든 "○○동"은 건물의 동(棟)이지 법정동이 아니다 */
+const BUILDING_WORDS = /(상가|아파트|빌딩|빌라|맨션|타운|타워|센터|프라자|플라자|오피스텔|메디컬|판매|시설|건축물|복합|근생)/;
+/** 건물 동 이름(가동·나동·A동·B동) */
+const BLOCK_NAMES = new Set(['가동', '나동', '에이동', '비동', '씨동', '디동']);
+
+function isDongName(word: string): boolean {
+  // "○가"는 "종로1가"처럼 숫자가 붙은 것만, "○리"는 네 글자까지만(건물 이름 "○○밸리" 등을 거른다)
+  if (!/^[가-힣]+[0-9]*(동|읍|면)$/.test(word) && !/^[가-힣]+[0-9]+가$/.test(word) && !/^[가-힣]{1,3}[0-9]*리$/.test(word)) return false;
+  if (/(호|층|관)$/.test(word) || /[0-9]{3,}동$/.test(word) || BUILDING_WORDS.test(word) || BLOCK_NAMES.has(word)) return false;
+  // "(정면)", "(후면)", "(동쪽방면)"은 건물의 어느 쪽인지다
+  if (/^[정전후측좌우앞뒤]면$/.test(word) || /방면$/.test(word)) return false;
+  return true;
+}
+
+/** 맨 바깥 괄호 묶음마다, 쉼표로 나눈 칸들(안쪽 괄호는 칸 안에 그대로 둔다) */
+function topLevelGroups(detail: string): string[][] {
+  const groups: string[][] = [];
+  let depth = 0;
+  let parts: string[] = [];
+  let current = '';
+  for (const ch of detail) {
+    if (ch === '(') {
+      depth += 1;
+      if (depth === 1) {
+        parts = [];
+        current = '';
+        continue;
+      }
+    } else if (ch === ')') {
+      if (depth === 0) continue;
+      depth -= 1;
+      if (depth === 0) {
+        parts.push(current);
+        groups.push(parts);
+        continue;
+      }
+    } else if (ch === ',' && depth === 1) {
+      parts.push(current);
+      current = '';
+      continue;
     }
+    if (depth > 0) current += ch;
+  }
+  return groups;
+}
+
+/**
+ * "(대치동, 우성아파트)", "(개포동)" 같은 상세 주소 괄호에서 법정동·읍·면을 뽑는다.
+ * 나이스 상세 주소는 맨 끝 괄호에 "(법정동, 건물 이름)"을 둔다. 그래서 맨 끝 괄호를 먼저 보고, 없으면 앞 괄호를 본다.
+ * 칸마다 첫 낱말이 동 이름인지 보고, 건물 이름("상가동", "○○아파트상가1동")과 방향("정면")은 건너뛴다.
+ * 예: "2층 일부(정면)(대치동)", "(청실상가동, 대치동)", "(행당동, ○○아파트(상가1동))" → 대치동, 대치동, 행당동
+ */
+export function extractDong(detail: string): string {
+  const groups = topLevelGroups(detail);
+  const ordered = groups.length > 1 ? [groups[groups.length - 1], ...groups.slice(0, -1)] : groups;
+  for (const parts of ordered) {
+    for (const part of parts) {
+      const word = part.trim().split(/[\s(]/)[0] ?? '';
+      if (isDongName(word)) return word;
+    }
+  }
+  // 괄호 짝이 안 맞는 주소("2층일부(201호 (우동)")는 첫 괄호 뒤 조각을 뒤에서부터 본다
+  const pieces = detail.split(/[(),]/).slice(1).reverse();
+  for (const piece of pieces) {
+    const word = piece.trim().split(/\s/)[0] ?? '';
+    if (isDongName(word)) return word;
   }
   return '';
 }

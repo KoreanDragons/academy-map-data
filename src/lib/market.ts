@@ -1,4 +1,4 @@
-import { GRADES, SUBJECT_CHIPS } from '../content/subjects.ts';
+import { GRADES, SUBJECTS, SUBJECT_CHIPS } from '../content/subjects.ts';
 import type { GradeId, SubjectId } from '../content/subjects.ts';
 import { classifyFees, parseFeeText, subjectFromCourse } from './fee.ts';
 import type { Academy } from './region.ts';
@@ -101,4 +101,50 @@ export function formatWon(won: number): string {
   const man = won / 10_000;
   const rounded = Math.round(man * 10) / 10;
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}만 원`;
+}
+
+/** 과목 낱말 말고도 그 과목을 가르친다고 볼 말. "영수학원"·"국영수"는 영어·수학(·국어), "어학원"·"실용외국어"는 영어 */
+const EXTRA_HINTS: Partial<Record<SubjectId, readonly string[]>> = {
+  math: ['영수'],
+  eng: ['영수', '어학원', '외국어'],
+  kor: ['국영수'],
+};
+
+/** 교습과정 목록의 분류 이름. "보습·논술"은 과목을 가리지 않고 "독서실"은 공부방이라 과목 낱말로 보지 않는다 */
+const GENERIC_COURSE = /보습·논술|보습|진학상담지도|독서실(\([^)]*\))?/g;
+
+/** 글에 이 과목 낱말이 있는지. "수학논술"은 수학이기도 하고 논술이기도 하다(목록 거르기는 첫 과목만 고르지 않는다) */
+function hasSubjectWord(text: string, subject: SubjectId): boolean {
+  if (!text) return false;
+  // "외국어" 안의 "국어"는 국어가 아니다
+  const lower = (subject === 'kor' ? text.replace(/외국어/g, ' ') : text).toLowerCase();
+  const words = [...(SUBJECTS.find((s) => s.id === subject)?.words ?? []), ...(EXTRA_HINTS[subject] ?? [])];
+  return words.some((word) => lower.includes(word));
+}
+
+/**
+ * 이 학원이 고른 과목을 가르치는지: 이름, 교습과정 목록, 교습비 항목, 분야 가운데 하나에 그 과목이 드러나면 그렇다고 본다.
+ * 보습학원처럼 과목이 어디에도 안 드러나면 빠진다(화면에 그렇게 밝힌다).
+ */
+export function teachesSubject(academy: Academy, subject: SubjectId): boolean {
+  const course = academy.l.replace(GENERIC_COURSE, ' ');
+  const name = academy.m.replace(/독서실/g, ' ');
+  if (hasSubjectWord(name, subject) || hasSubjectWord(course, subject)) return true;
+  if (subjectFromCourse(academy.c) === subject) return true;
+  return classifyFees(academy.p, course, subjectFromCourse(academy.c)).some((item) => item.subject === subject);
+}
+
+/** 이름순 정렬에 쓰는 이름: "(주)", "㈜", "주식회사"를 빼서 회사 표시가 맨 앞으로 몰리지 않게 한다 */
+export function sortName(name: string): string {
+  return name.replace(/\((주|유|사|재|합)\)|[㈜㈲]|주식회사|유한회사/g, '').replace(/\s+/g, ' ').trim();
+}
+
+const collator = new Intl.Collator('ko');
+
+/** 학원을 회사 표시를 뺀 이름순으로 */
+export function byName(academies: readonly Academy[]): Academy[] {
+  return academies
+    .map((academy) => ({ academy, key: sortName(academy.m) }))
+    .sort((a, b) => collator.compare(a.key, b.key))
+    .map((row) => row.academy);
 }
