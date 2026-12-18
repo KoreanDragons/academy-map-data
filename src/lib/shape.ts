@@ -302,6 +302,28 @@ export function calendarRanges(rows: readonly Row[], max = 12): [string, string,
 }
 
 /**
+ * 학사일정 응답 → 학교 쉬는 날 [[시작, 끝, 이름]](휴업일·공휴일. 토요휴업일은 빼고, 이어진 같은 이름은 한 줄로).
+ * 앱이 그날 시간표에서 학교 칸을 빼는 데 쓴다
+ */
+export function offRanges(rows: readonly Row[], max = 20): [string, string, string][] {
+  const days = rows
+    .map((row) => ({ ymd: s(row, 'AA_YMD'), name: s(row, 'EVENT_NM').replace(/\s+/g, ' '), kind: s(row, 'SBTR_DD_SC_NM') }))
+    .filter((d) => /^\d{8}$/.test(d.ymd) && d.name && d.name !== '토요휴업일' && (d.kind === '휴업일' || d.kind === '공휴일'))
+    .sort((a, b) => (a.ymd < b.ymd ? -1 : a.ymd > b.ymd ? 1 : 0));
+  const out: [string, string, string][] = [];
+  for (const d of days) {
+    const last = out[out.length - 1];
+    if (last && last[2] === d.name && gapDays(last[1], d.ymd) <= 3) {
+      last[1] = d.ymd;
+      continue;
+    }
+    if (last && last[1] >= d.ymd) continue; // 같은 날 다른 이름(예: 방학 중 공휴일)은 앞 줄에 맡긴다
+    out.push([d.ymd, d.ymd, d.name]);
+  }
+  return out.slice(0, max);
+}
+
+/**
  * 학교 주소("서울특별시 송파구 …", "경기도 수원시 장안구 …")가 어느 시군구 이름에 속하는지.
  * 시군구 이름 목록 중 주소 앞부분 낱말과 같은 것을 고른다. 시군구가 하나뿐인 교육청(세종)은 그것을 준다.
  */
@@ -383,6 +405,68 @@ export function buildEvents(
   const ev = [...added, ...kept];
   ev.sort((a, b) => (a.w < b.w ? 1 : a.w > b.w ? -1 : order[a.t] - order[b.t] || a.m.localeCompare(b.m)));
   return { ev, evBase: 'diff' };
+}
+
+// ---------- 학교 시간표(나이스) ----------
+
+/** 학교 시간표를 보는 기간: 어제까지 30일(시험·행사 날이 섞여도 가장 흔한 값을 고르려고 넉넉히 본다) */
+export function timetableWindow(date: string): [string, string] {
+  return [addDaysYmd(date, -30), addDaysYmd(date, -1)];
+}
+
+/** 학교급별 나이스 시간표 서비스 이름 */
+export function timetableService(g: SchoolGrade): string {
+  return g === 'e' ? 'elsTimetable' : g === 'm' ? 'misTimetable' : 'hisTimetable';
+}
+
+/**
+ * 시간표 응답(한 반, 여러 날) → 학년마다 [월, 화, 수, 목, 금] 마지막 교시.
+ * 날마다 가장 늦은 교시를 보고, 요일마다 가장 자주 나온 값을 고른다(같으면 큰 값: 시험 날은 짧다).
+ * 그 요일 자료가 없으면 0. 자료가 하나도 없으면 null(방학 등)
+ */
+export function gradePeriods(rows: readonly Row[]): number[][] | null {
+  const perDay = new Map<string, number>(); // "학년|날짜" → 마지막 교시
+  for (const row of rows) {
+    const grade = Number(s(row, 'GRADE'));
+    const ymd = s(row, 'ALL_TI_YMD');
+    const period = Number(s(row, 'PERIO'));
+    if (!Number.isInteger(grade) || grade < 1 || grade > 6 || !/^\d{8}$/.test(ymd)) continue;
+    if (!Number.isInteger(period) || period < 1 || period > 10) continue;
+    const key = `${grade}|${ymd}`;
+    perDay.set(key, Math.max(perDay.get(key) ?? 0, period));
+  }
+  if (perDay.size === 0) return null;
+  const counts = new Map<string, Map<number, number>>(); // "학년|요일" → 교시 → 날 수
+  let maxGrade = 0;
+  for (const [key, period] of perDay) {
+    const [grade, ymd] = key.split('|');
+    const weekday = new Date(`${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T00:00:00Z`).getUTCDay();
+    if (weekday < 1 || weekday > 5) continue;
+    maxGrade = Math.max(maxGrade, Number(grade));
+    const slot = `${grade}|${weekday}`;
+    if (!counts.has(slot)) counts.set(slot, new Map());
+    const map = counts.get(slot)!;
+    map.set(period, (map.get(period) ?? 0) + 1);
+  }
+  if (maxGrade === 0) return null;
+  const out: number[][] = [];
+  for (let grade = 1; grade <= maxGrade; grade += 1) {
+    const week: number[] = [];
+    for (let weekday = 1; weekday <= 5; weekday += 1) {
+      const map = counts.get(`${grade}|${weekday}`);
+      let best = 0;
+      let bestCount = 0;
+      for (const [period, count] of map ?? []) {
+        if (count > bestCount || (count === bestCount && period > best)) {
+          best = period;
+          bestCount = count;
+        }
+      }
+      week.push(best);
+    }
+    out.push(week);
+  }
+  return out;
 }
 
 /** 지난 파일에 비해 학원 수가 이만큼보다 많이 줄면 받기 오류로 보고 비교하지 않는다 */

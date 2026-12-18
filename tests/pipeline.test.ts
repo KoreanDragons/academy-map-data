@@ -7,6 +7,10 @@ import { academyPrice, formatWon, marketStats } from '../src/lib/market.ts';
 import { parseDailyFile, parseIndexFile, parseRegionFile } from '../src/lib/region.ts';
 import type { Academy, RegionFile } from '../src/lib/region.ts';
 import {
+  gradePeriods,
+  offRanges,
+  timetableService,
+  timetableWindow,
   buildEvents,
   calendarRanges,
   cleanDishes,
@@ -434,8 +438,65 @@ test('동네 파일의 유치원과 급식 파일을 읽는다', () => {
     v: 1, id: 'B10-1a2b3c4d', date: '2026-12-14',
     meal: { '7010057': [['20261215', ['밥', '국']], ['bad', ['x']], ['20261216', []]] },
     cal: { '7010057': [['20261217', '20261218', '기말고사'], ['20261219', '20261219', '']] },
+    tt: { '7010057': [[5, 6, 4, 6, 5]], bad1: [[5, 6, 4]], bad2: [[5, 6, 4, 6, 11]] },
   });
+  assert.deepEqual(daily?.tt, { '7010057': [[5, 6, 4, 6, 5]] });
+  assert.deepEqual(daily?.off, {});
   assert.deepEqual(daily?.meal['7010057'], [['20261215', ['밥', '국']]]);
   assert.deepEqual(daily?.cal['7010057'], [['20261217', '20261218', '기말고사']]);
   assert.equal(parseDailyFile({ v: 2 }), null);
+});
+
+test('학교 시간표: 요일마다 가장 흔한 마지막 교시, 시험 날은 밀려난다', () => {
+  // 2026-12-07(월) ~ 12-11(금), 12-14(월) ~ 12-16(수). 1학년만 12-14 시험(3교시)
+  const rows: Record<string, unknown>[] = [];
+  const day = (ymd: string, grade: number, last: number) => {
+    for (let p = 1; p <= last; p += 1) rows.push({ GRADE: String(grade), ALL_TI_YMD: ymd, PERIO: String(p) });
+  };
+  for (const g of [1, 2]) {
+    day('20261207', g, 5);
+    day('20261208', g, 6);
+    day('20261209', g, 4);
+    day('20261210', g, 6);
+    day('20261211', g, 5);
+    day('20261215', g, 6);
+    day('20261216', g, 4);
+  }
+  day('20261214', 1, 3);
+  day('20261214', 2, 5);
+  day('20261212', 1, 8); // 토요일은 보지 않는다
+  rows.push({ GRADE: '1', ALL_TI_YMD: 'bad', PERIO: '9' });
+  // 월요일 1학년: 5, 3 → 같은 수면 큰 값
+  assert.deepEqual(gradePeriods(rows), [
+    [5, 6, 4, 6, 5],
+    [5, 6, 4, 6, 5],
+  ]);
+  assert.equal(gradePeriods([]), null);
+  // 3학년만 있으면 1·2학년은 0으로 채운다
+  assert.deepEqual(gradePeriods([{ GRADE: '3', ALL_TI_YMD: '20261209', PERIO: '6' }]), [
+    [0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0],
+    [0, 0, 6, 0, 0],
+  ]);
+  assert.deepEqual(timetableWindow('2026-12-21'), ['20261121', '20261220']);
+  assert.equal(timetableService('m'), 'misTimetable');
+});
+
+test('학교 쉬는 날: 휴업일·공휴일만, 토요휴업일은 빼고 이어진 방학은 한 줄로', () => {
+  const row = (ymd: string, name: string, kind: string) => ({ AA_YMD: ymd, EVENT_NM: name, SBTR_DD_SC_NM: kind });
+  const rows = [
+    row('20261225', '성탄절', '공휴일'),
+    row('20261226', '토요휴업일', '휴업일'),
+    row('20261221', '수학주간', '해당없음'),
+    row('20270104', '겨울방학', '휴업일'),
+    row('20270105', '겨울방학', '휴업일'),
+    row('20270108', '겨울방학', '휴업일'),
+    row('20270111', '겨울방학', '휴업일'),
+    row('20270101', '신정', '공휴일'),
+  ];
+  assert.deepEqual(offRanges(rows), [
+    ['20261225', '20261225', '성탄절'],
+    ['20270101', '20270101', '신정'],
+    ['20270104', '20270111', '겨울방학'],
+  ]);
 });

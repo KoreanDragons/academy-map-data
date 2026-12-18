@@ -128,6 +128,13 @@ export interface DailyFile {
   meal: Record<string, [string, string[]][]>;
   /** 학교 코드 → [[시작 YYYYMMDD, 끝 YYYYMMDD, 행사 이름]] */
   cal: Record<string, [string, string, string][]>;
+  /**
+   * 학교 코드 → 학년마다 [월, 화, 수, 목, 금] 마지막 교시(나이스 시간표, 최근 30일 1반 기준에서 가장 흔한 값).
+   * 0 은 그 요일 자료 없음. 예전 파일에는 없다
+   */
+  tt: Record<string, number[][]>;
+  /** 학교 코드 → 쉬는 날 [[시작, 끝, 이름]](방학·재량휴업일·공휴일). 예전 파일에는 없다 */
+  off: Record<string, [string, string, string][]>;
 }
 
 export interface RegionEntry {
@@ -319,7 +326,27 @@ export function parseDailyFile(raw: unknown): DailyFile | null {
       if (rows.length > 0) cal[code] = rows;
     }
   }
-  return { v: 1, id, date, meal, cal };
+  const tt: DailyFile['tt'] = {};
+  if (isObj(raw.tt)) {
+    for (const [code, grades] of Object.entries(raw.tt)) {
+      if (!Array.isArray(grades) || grades.length === 0 || grades.length > 6) continue;
+      const ok = grades.every(
+        (week) => Array.isArray(week) && week.length === 5 && week.every((p) => Number.isInteger(p) && p >= 0 && p <= 10),
+      );
+      if (ok) tt[code] = grades as number[][];
+    }
+  }
+  const off: DailyFile['off'] = {};
+  if (isObj(raw.off)) {
+    for (const [code, ranges] of Object.entries(raw.off)) {
+      const rows = list(ranges, (range): [string, string, string] | null => {
+        if (!Array.isArray(range) || !YMD.test(str(range[0])) || !YMD.test(str(range[1])) || !str(range[2])) return null;
+        return [str(range[0]), str(range[1]), str(range[2])];
+      });
+      if (rows.length > 0) off[code] = rows;
+    }
+  }
+  return { v: 1, id, date, meal, cal, tt, off };
 }
 
 export function parseIndexFile(raw: unknown): IndexFile | null {

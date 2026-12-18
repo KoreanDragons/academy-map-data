@@ -9,7 +9,8 @@
 // - 교육청 하나를 받다 실패하거나 학원 수가 지난번보다 10% 넘게 줄면 그 교육청은 지난 파일을 그대로 둔다.
 // - 유치원: 환경변수 KINDER_API_KEY(유치원알리미 Open API)가 있으면 시군구마다 일반현황·통학차량·급식·방과후를 받아
 //   동네 파일의 kg 에 넣는다. 한 시·도에서 한 번이라도 실패하면 그 시·도는 지난 파일의 유치원을 그대로 쓴다.
-// - 급식·학사일정: 학교마다 나이스에 물어 d/<id>.json 을 만든다(이번 주~다음 주 중식, 오늘부터 60일 학사일정).
+// - 급식·학사일정: 학교마다 나이스에 물어 d/<id>.json 을 만든다(이번 주~다음 주 중식, 오늘부터 60일 학사일정,
+//   어제까지 30일 1반 시간표로 학년·요일별 마지막 교시). 방학이라 시간표가 비면 지난 파일 값을 둔다.
 //   --no-daily 로 건너뛴다. 동네에서 절반 넘게 실패하면 그 동네는 지난 파일을 둔다.
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -21,17 +22,21 @@ import {
   buildEvents,
   calendarRanges,
   calendarWindow,
+  gradePeriods,
   isRecentDisclosure,
   looksBroken,
   mealDays,
   mealWindow,
+  offRanges,
   parseSggTable,
   shapeAcademy,
   shapeKinder,
   shapeSchool,
+  timetableService,
+  timetableWindow,
   zoneOfAddress,
 } from '../src/lib/shape.ts';
-import { parseRegionFile } from '../src/lib/region.ts';
+import { parseDailyFile, parseRegionFile } from '../src/lib/region.ts';
 import { marketSummary } from '../src/lib/market.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -192,11 +197,25 @@ async function kindersOf(sido, zoneNames) {
 
 const [MEAL_FROM, MEAL_TO] = mealWindow(TODAY);
 const [CAL_FROM, CAL_TO] = calendarWindow(TODAY);
+const [TT_FROM, TT_TO] = timetableWindow(TODAY);
 
-/** 동네 학교들의 급식·학사일정. 절반 넘게 실패하면 null */
-async function dailyOf(office, schools) {
+/** 지난 d 파일의 시간표(방학이면 이것을 그대로 둔다) */
+async function readPrevTimetable(id) {
+  const file = path.join(OUT, 'd', `${id}.json`);
+  if (!existsSync(file)) return {};
+  try {
+    return parseDailyFile(JSON.parse(await readFile(file, 'utf8')))?.tt ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** 동네 학교들의 급식·학사일정·시간표. 급식·학사일정이 절반 넘게 실패하면 null */
+async function dailyOf(office, schools, prevTt) {
   const meal = {};
   const cal = {};
+  const off = {};
+  const tt = {};
   let failed = 0;
   await pool(schools, 6, async (school) => {
     try {
@@ -208,11 +227,29 @@ async function dailyOf(office, schools) {
       const ranges = calendarRanges(events);
       if (days.length > 0) meal[school.i] = days;
       if (ranges.length > 0) cal[school.i] = ranges;
+      const offs = offRanges(events);
+      if (offs.length > 0) off[school.i] = offs;
     } catch {
       failed += 1;
     }
+    // 시간표는 따로: 실패하거나 비면(방학) 지난 값을 둔다
+    let periods = null;
+    try {
+      const rows = await neisAll(timetableService(school.g), {
+        ATPT_OFCDC_SC_CODE: office,
+        SD_SCHUL_CODE: school.i,
+        CLASS_NM: '1',
+        TI_FROM_YMD: TT_FROM,
+        TI_TO_YMD: TT_TO,
+      });
+      periods = gradePeriods(rows);
+    } catch {
+      timetableFailed += 1;
+    }
+    if (periods) tt[school.i] = periods;
+    else if (prevTt[school.i]) tt[school.i] = prevTt[school.i];
   });
-  return schools.length > 0 && failed > schools.length / 2 ? null : { meal, cal, failed };
+  return schools.length > 0 && failed > schools.length / 2 ? null : { meal, cal, off, tt, failed };
 }
 
 // ---------- 좌표 ----------
@@ -269,6 +306,7 @@ const log = [];
 let kinderCount = 0;
 let dailySchools = 0;
 let dailyFailed = 0;
+let timetableFailed = 0;
 for (const [office, sido] of Object.entries(OFFICES)) {
   if (ONLY && !ONLY.includes(office)) continue;
   let academyRows;
@@ -303,7 +341,9 @@ for (const [office, sido] of Object.entries(OFFICES)) {
   }
   for (const row of schoolRows) {
     const school = shapeSchool(row);
-    const zone = school && zoneOfAddress(String(row.ORG_RDNMA ?? ''), zoneNames);
+    const address = String(row.ORG_RDNMA ?? '');
+    // --zone 으로 한 곳만 만들 때는 주소에 그 이름이 있는 학교만(zoneOfAddress 는 동네가 하나면 모두 그 동네로 본다)
+    const zone = school && (ZONE ? (address.split(/\s+/).includes(ZONE) ? ZONE : null) : zoneOfAddress(address, zoneNames));
     if (!school || !zone) continue;
     const road = String(row.ORG_RDNMA ?? '').trim();
     zones.get(zone).schools.push({ school, road });
@@ -333,9 +373,12 @@ for (const [office, sido] of Object.entries(OFFICES)) {
     const file = { v: 1, id, s: sido, name: zone, date: TODAY, ac: group.academies, sc: schools, ev, evBase, kg };
     await writeFile(path.join(OUT, 'r', `${id}.json`), JSON.stringify(file));
     if (!NO_DAILY) {
-      const daily = await dailyOf(office, schools);
+      const daily = await dailyOf(office, schools, await readPrevTimetable(id));
       if (daily) {
-        await writeFile(path.join(OUT, 'd', `${id}.json`), JSON.stringify({ v: 1, id, date: TODAY, meal: daily.meal, cal: daily.cal }));
+        await writeFile(
+          path.join(OUT, 'd', `${id}.json`),
+          JSON.stringify({ v: 1, id, date: TODAY, meal: daily.meal, cal: daily.cal, off: daily.off, tt: daily.tt }),
+        );
         dailyFailed += daily.failed;
         dailySchools += schools.length;
       } else {
@@ -369,5 +412,5 @@ if (KAKAO || Object.keys(geo).length > 0) await writeFile(geoFile, JSON.stringif
 console.log(log.join('\n'));
 console.log(`동네 ${regions.length}개, 좌표 새로 물어본 주소 ${geoAsked}개${KAKAO ? '' : ' (KAKAO_REST_KEY 없음: 좌표 없이 만듦)'}`);
 console.log(
-  `유치원 ${kinderCount}곳${KG_KEY ? '' : ' (KINDER_API_KEY 없음: 지난 파일 유지)'}, 급식·학사일정 학교 ${dailySchools}곳 중 실패 ${dailyFailed}곳${NO_DAILY ? ' (건너뜀)' : ''}`,
+  `유치원 ${kinderCount}곳${KG_KEY ? '' : ' (KINDER_API_KEY 없음: 지난 파일 유지)'}, 급식·학사일정 학교 ${dailySchools}곳 중 실패 ${dailyFailed}곳, 시간표 실패 ${timetableFailed}곳${NO_DAILY ? ' (건너뜀)' : ''}`,
 );
