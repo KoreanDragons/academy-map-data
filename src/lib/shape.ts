@@ -164,11 +164,21 @@ function sportFromName(name: string): string {
 }
 
 /**
+ * 시설 하나를 가리키는 값. 관리번호(MNG_NO)는 자치단체 안에서만 하나뿐이라(전국 100줄에 서로 다른 값 21개, 2026-12-18)
+ * 자치단체 코드를 앞에 붙인다. 관리번호가 없으면 빈 글자.
+ */
+export function sportKey(row: Row): string {
+  const no = s(row, 'MNG_NO');
+  const group = s(row, 'OPN_ATMY_GRP_CD');
+  return no && group ? `${group}-${no}` : no;
+}
+
+/**
  * 인허가 자료 한 줄 → 학원과 같은 모양(k = 2). 영업 중(01)과 휴업(02)만 쓴다.
  * 교습비·정원은 이 자료에 없다. 좌표는 EPSG:5174 를 위도·경도로 바꿔 넣는다(없는 곳도 많다).
  */
 export function shapeSport(row: Row, kind: string, today: string): Academy | null {
-  const n = s(row, 'MNG_NO');
+  const n = sportKey(row);
   // 이름 끝의 "(32)" 같은 관리 번호는 뗀다
   const m = s(row, 'BPLC_NM').replace(/\s+/g, ' ').replace(/\s*\(\d+\)$/, '').trim();
   const status = s(row, 'SALS_STTS_CD');
@@ -234,6 +244,17 @@ export function sidoShort(name: string): string {
   ];
   const t = name.trim();
   return pairs.find(([head]) => t.startsWith(head))?.[1] ?? '';
+}
+
+/**
+ * 체육시설 주소가 들어갈 수 있는 시·도 짧은 이름들.
+ * 2026년에 합쳐진 "전남광주통합특별시"는 광주·전남 둘 다 본다(앱의 동네는 교육청 기준이라 둘이 나뉘어 있고, 시군구 이름은 서로 겹치지 않는다).
+ */
+export function sidoCandidates(address: string): string[] {
+  const t = address.trim();
+  if (t.startsWith('전남광주')) return ['광주', '전남'];
+  const one = sidoShort(t);
+  return one ? [one] : [];
 }
 
 /** 유치원알리미 "시도시군구코드" 표(HTML)에서 [시·도 짧은 이름, 시도코드, 시군구 이름, 시군구코드] 줄을 뽑는다 */

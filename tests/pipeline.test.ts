@@ -26,6 +26,8 @@ import {
   shapeKinder,
   shapeSchool,
   shapeSport,
+  sidoCandidates,
+  sportKey,
   sidoShort,
   zoneOfAddress,
 } from '../src/lib/shape.ts';
@@ -509,6 +511,7 @@ test('학교 쉬는 날: 휴업일·공휴일만, 토요휴업일은 빼고 이�
 
 const DOJO = {
   MNG_NO: 'CDFH3301022005000015',
+  OPN_ATMY_GRP_CD: '3140000',
   BPLC_NM: '가온누리  태권도장',
   BZSTAT_SE_NM: '태권도',
   CULTR_SPTS_TPBIZ_NM: '체육도장업',
@@ -533,9 +536,17 @@ test('좌표: EPSG:5174 를 위도·경도로(proj4 결과와 1m 안)', () => {
 
 test('체육시설 한 줄을 학원 모양으로(k = 2, 금액 없음, 좌표 있음)', () => {
   assert.deepEqual(shapeSport(DOJO, '체육도장업', '20261218'), {
-    n: 'CDFH3301022005000015', m: '가온누리 태권도장', k: 2, f: '체육도장업', c: '태권도', l: '', p: '', q: 0, e: '20051006', h: '',
+    n: '3140000-CDFH3301022005000015', m: '가온누리 태권도장', k: 2, f: '체육도장업', c: '태권도', l: '', p: '', q: 0, e: '20051006', h: '',
     a: '서울특별시 양천구 목동중앙북로16길 30, 지층 (목동)', d: '목동', t: '02-2643-1234', y: 37.54488, x: 126.87372,
   });
+});
+
+test('체육시설: 관리번호는 자치단체마다 따로 매겨서 자치단체 코드를 붙여야 하나뿐이다', () => {
+  assert.equal(sportKey(DOJO), '3140000-CDFH3301022005000015');
+  assert.notEqual(sportKey(DOJO), sportKey({ ...DOJO, OPN_ATMY_GRP_CD: '5710000' }));
+  assert.equal(sportKey({ ...DOJO, OPN_ATMY_GRP_CD: '' }), 'CDFH3301022005000015');
+  assert.equal(sportKey({ ...DOJO, MNG_NO: '' }), '');
+  assert.equal(shapeSport({ ...DOJO, MNG_NO: '' }, '체육도장업', '20261218'), null);
 });
 
 test('체육시설: 폐업·취소는 빼고, 휴업은 쉬는 날을 적는다', () => {
@@ -568,6 +579,13 @@ test('체육시설 주소로 시·도와 시군구를 찾는다', () => {
   assert.equal(sidoShort('강원특별자치도 춘천시 어딘가'), '강원');
   assert.equal(zoneOfAddress('경기도 화성시 동탄구 동탄신리천로 680', ['화성시', '수원시']), '화성시');
   assert.equal(zoneOfAddress('서울특별시 양천구 목동중앙북로16길 30', ['강남구', '양천구']), '양천구');
+  // 합쳐진 전남광주통합특별시: 광주·전남 둘 다 보고, 시군구 이름이 맞는 쪽에 넣는다
+  assert.deepEqual(sidoCandidates('전남광주통합특별시 북구 일곡택지로 25'), ['광주', '전남']);
+  assert.deepEqual(sidoCandidates('서울특별시 양천구 목동중앙북로16길 30'), ['서울']);
+  assert.deepEqual(sidoCandidates('어딘가 모르는 곳'), []);
+  assert.equal(zoneOfAddress('전남광주통합특별시 북구 일곡택지로 25', ['광산구', '북구']), '북구');
+  assert.equal(zoneOfAddress('전남광주통합특별시 북구 일곡택지로 25', ['나주시', '순천시']), null);
+  assert.equal(zoneOfAddress('전남광주통합특별시 나주시 황동3길 79', ['나주시', '순천시']), '나주시');
 });
 
 test('동네 파일의 체육시설(sp)은 따로 읽고, 앱이 열 때만 학원 목록에 섞는다', () => {

@@ -37,7 +37,8 @@ import {
   shapeKinder,
   shapeSchool,
   shapeSport,
-  sidoShort,
+  sidoCandidates,
+  sportKey,
   SPORT_SERVICES,
   timetableService,
   timetableWindow,
@@ -244,7 +245,7 @@ async function sportRows(service) {
     await pool(pages, 3, async (page) => {
       rest.push(...(await sportPage(service, status, page)).rows);
     });
-    for (const row of [...first.rows, ...rest]) rows.set(String(row.MNG_NO ?? ''), row);
+    for (const row of [...first.rows, ...rest]) rows.set(sportKey(row), row);
   }
   return [...rows.values()];
 }
@@ -264,10 +265,13 @@ async function loadSports() {
       let used = 0;
       for (const row of rows) {
         const sport = shapeSport(row, kind, TODAY_YMD);
-        const sido = sport && sidoShort(sport.a);
-        if (!sport || !sido) continue;
-        if (!sportsBySido.has(sido)) sportsBySido.set(sido, []);
-        sportsBySido.get(sido).push(sport);
+        const sidos = sport ? sidoCandidates(sport.a) : [];
+        if (!sport || sidos.length === 0) continue;
+        // 합쳐진 시·도(전남광주)는 두 곳에 다 넣어 두고, 아래에서 시군구 이름이 맞는 쪽에만 들어간다
+        for (const sido of sidos) {
+          if (!sportsBySido.has(sido)) sportsBySido.set(sido, []);
+          sportsBySido.get(sido).push(sport);
+        }
         used += 1;
       }
       sportLog.push(`${kind} ${used}곳`);

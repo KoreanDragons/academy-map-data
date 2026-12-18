@@ -5,6 +5,8 @@
 # KINDER_API_KEY 가 없거나 유치원 API 가 실패하면 유치원은 지난 파일 것을 그대로 쓴다.
 # KAKAO_REST_KEY 는 넣으면 학원·학교 좌표를 만든다(없어도 된다).
 # DATA_GO_KR_API_KEY(공공데이터포털 인증키)는 넣으면 체육시설(태권도장·수영장 등, 행정안전부 인허가 자료)을 만든다. 없거나 실패하면 지난 파일 것을 쓴다.
+#   2026-12-18 실행에서는 이 서버에서 apis.data.go.kr 접속이 모두 실패했다(fetch failed). 그래서 체육시설은 한국 PC 에서
+#   node data-pipeline/sports.mjs --data <gh-pages 의 data 폴더> 로 받아 gh-pages 에 직접 올리고, 이 작업은 그 sp 를 그대로 둔다.
 name: academies
 
 on:
