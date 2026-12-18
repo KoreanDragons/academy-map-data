@@ -12,6 +12,10 @@
 // - 급식·학사일정: 학교마다 나이스에 물어 d/<id>.json 을 만든다(이번 주~다음 주 중식, 오늘부터 60일 학사일정,
 //   어제까지 30일 1반 시간표로 학년·요일별 마지막 교시). 방학이라 시간표가 비면 지난 파일 값을 둔다.
 //   --no-daily 로 건너뛴다. 동네에서 절반 넘게 실패하면 그 동네는 지난 파일을 둔다.
+// - 체육시설: 환경변수 DATA_GO_KR_API_KEY(공공데이터포털 인증키)가 있으면 행정안전부 지방행정 인허가 자료에서
+//   체육도장업·수영장업·종합체육시설업·빙상장업·승마장업의 영업 중·휴업 시설을 받아 동네 파일의 sp 에 넣는다.
+//   업종 하나를 받다 실패하면(활용신청을 안 한 업종 포함) 그 업종은 지난 파일 것을 그대로 쓴다. --no-sports 로 건너뛴다.
+//   업종마다 하루 500번까지 부를 수 있다(한 번에 100곳).
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -32,6 +36,9 @@ import {
   shapeAcademy,
   shapeKinder,
   shapeSchool,
+  shapeSport,
+  sidoShort,
+  SPORT_SERVICES,
   timetableService,
   timetableWindow,
   zoneOfAddress,
@@ -71,6 +78,10 @@ if (!KEY) {
 const KAKAO = env('KAKAO_REST_KEY');
 const KG_KEY = env('KINDER_API_KEY');
 const NO_KINDER = process.argv.includes('--no-kinder');
+const DATA_KEY_RAW = env('DATA_GO_KR_API_KEY');
+// 포털의 "Encoding" 키를 넣었으면 풀어서 쓴다
+const DATA_KEY = DATA_KEY_RAW && DATA_KEY_RAW.includes('%') ? decodeURIComponent(DATA_KEY_RAW) : DATA_KEY_RAW;
+const NO_SPORTS = process.argv.includes('--no-sports');
 const NO_DAILY = process.argv.includes('--no-daily');
 const ONLY = arg('only')?.split(',');
 const ZONE = arg('zone');
@@ -193,6 +204,81 @@ async function kindersOf(sido, zoneNames) {
   return new Map([...byZone].map(([zone, map]) => [zone, [...map.values()].sort((a, b) => a.m.localeCompare(b.m, 'ko'))]));
 }
 
+// ---------- 체육시설(행정안전부 지방행정 인허가 자료) ----------
+
+/** 업종 한 쪽(100곳). 실패하면 예외. 인증키가 그 업종에 등록되지 않았으면 다시 해 보지 않는다 */
+async function sportPage(service, status, page) {
+  const q = new URLSearchParams({ serviceKey: DATA_KEY, pageNo: String(page), numOfRows: '100', returnType: 'json', 'cond[SALS_STTS_CD::EQ]': status });
+  if (ZONE) q.set('cond[ROAD_NM_ADDR::LIKE]', ZONE);
+  let lastError;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const res = await fetch(`https://apis.data.go.kr/1741000/${service}/info?${q}`, { signal: AbortSignal.timeout(60_000) });
+      if (res.status === 401 || res.status === 403) {
+        lastError = new Error(`HTTP ${res.status} (활용신청이 안 됐거나 아직 반영 전)`);
+        break;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const code = String(json.response?.header?.resultCode ?? '');
+      if (code !== '0' && code !== '00') throw new Error(`${service} ${code} ${json.response?.header?.resultMsg ?? ''}`);
+      const body = json.response.body ?? {};
+      const item = body.items?.item ?? [];
+      return { rows: Array.isArray(item) ? item : [item], total: Number(body.totalCount ?? 0) };
+    } catch (error) {
+      lastError = error;
+      await sleep(1500 * (attempt + 1));
+    }
+  }
+  throw new Error(String(lastError?.message ?? lastError).replaceAll(DATA_KEY, '***'));
+}
+
+/** 업종 하나의 영업 중(01)·휴업(02) 시설을 모두 받는다 */
+async function sportRows(service) {
+  const rows = new Map();
+  for (const status of ['01', '02']) {
+    const first = await sportPage(service, status, 1);
+    const pages = [];
+    for (let page = 2; page <= Math.ceil(first.total / 100); page += 1) pages.push(page);
+    const rest = [];
+    await pool(pages, 3, async (page) => {
+      rest.push(...(await sportPage(service, status, page)).rows);
+    });
+    for (const row of [...first.rows, ...rest]) rows.set(String(row.MNG_NO ?? ''), row);
+  }
+  return [...rows.values()];
+}
+
+/** 시·도 짧은 이름 → 체육시설 목록. 받지 못한 업종 이름은 sportFailed 에 넣는다(그 업종은 지난 파일 것을 쓴다) */
+const sportsBySido = new Map();
+const sportFailed = new Set();
+let sportCount = 0;
+async function loadSports() {
+  for (const [service, kind] of SPORT_SERVICES) {
+    if (!DATA_KEY || NO_SPORTS) {
+      sportFailed.add(kind);
+      continue;
+    }
+    try {
+      const rows = await sportRows(service);
+      let used = 0;
+      for (const row of rows) {
+        const sport = shapeSport(row, kind, TODAY_YMD);
+        const sido = sport && sidoShort(sport.a);
+        if (!sport || !sido) continue;
+        if (!sportsBySido.has(sido)) sportsBySido.set(sido, []);
+        sportsBySido.get(sido).push(sport);
+        used += 1;
+      }
+      sportLog.push(`${kind} ${used}곳`);
+    } catch (error) {
+      sportFailed.add(kind);
+      sportLog.push(`${kind} 받기 실패, 지난 파일 유지 (${error.message})`);
+    }
+  }
+}
+const sportLog = [];
+
 // ---------- 급식·학사일정 ----------
 
 const [MEAL_FROM, MEAL_TO] = mealWindow(TODAY);
@@ -303,6 +389,7 @@ async function readPrev(id) {
 }
 
 const log = [];
+await loadSports();
 let kinderCount = 0;
 let dailySchools = 0;
 let dailyFailed = 0;
@@ -325,11 +412,15 @@ for (const [office, sido] of Object.entries(OFFICES)) {
     const zone = String(row.ADMST_ZONE_NM ?? '').trim();
     const academy = shapeAcademy(row, TODAY_YMD);
     if (!zone || !academy) continue;
-    if (!zones.has(zone)) zones.set(zone, { academies: [], roads: new Map(), schools: [] });
+    if (!zones.has(zone)) zones.set(zone, { academies: [], roads: new Map(), schools: [], sports: [] });
     zones.get(zone).academies.push(academy);
     zones.get(zone).roads.set(academy.n, String(row.FA_RDNMA ?? '').trim());
   }
   const zoneNames = [...zones.keys()];
+  for (const sport of sportsBySido.get(sido) ?? []) {
+    const zone = ZONE ? (sport.a.split(/\s+/).includes(ZONE) ? ZONE : null) : zoneOfAddress(sport.a, zoneNames);
+    if (zone && zones.has(zone)) zones.get(zone).sports.push(sport);
+  }
 
   let kinders = null;
   if (KG_KEY && !NO_KINDER) {
@@ -370,7 +461,10 @@ for (const [office, sido] of Object.entries(OFFICES)) {
     schools.sort((a, b) => a.m.localeCompare(b.m, 'ko'));
     const { ev, evBase } = buildEvents(prev, group.academies, TODAY);
     const kg = kinders ? (kinders.get(zone) ?? []) : (prev?.kg ?? []);
-    const file = { v: 1, id, s: sido, name: zone, date: TODAY, ac: group.academies, sc: schools, ev, evBase, kg };
+    // 받지 못한 업종은 지난 파일 것을 그대로 둔다
+    const sp = [...group.sports, ...(prev?.sp ?? []).filter((item) => sportFailed.has(item.f))].sort((a, b) => a.m.localeCompare(b.m, 'ko'));
+    sportCount += sp.length;
+    const file = { v: 1, id, s: sido, name: zone, date: TODAY, ac: group.academies, sc: schools, ev, evBase, kg, sp };
     await writeFile(path.join(OUT, 'r', `${id}.json`), JSON.stringify(file));
     if (!NO_DAILY) {
       const daily = await dailyOf(office, schools, await readPrevTimetable(id));
@@ -410,6 +504,7 @@ await writeFile(path.join(OUT, 'm.json'), JSON.stringify({ v: 1, date: TODAY, ce
 if (KAKAO || Object.keys(geo).length > 0) await writeFile(geoFile, JSON.stringify(geo));
 
 console.log(log.join('\n'));
+console.log(`체육시설 ${sportCount}곳${DATA_KEY ? '' : ' (DATA_GO_KR_API_KEY 없음: 지난 파일 유지)'}${NO_SPORTS ? ' (건너뜀)' : ''}: ${sportLog.join(', ')}`);
 console.log(`동네 ${regions.length}개, 좌표 새로 물어본 주소 ${geoAsked}개${KAKAO ? '' : ' (KAKAO_REST_KEY 없음: 좌표 없이 만듦)'}`);
 console.log(
   `유치원 ${kinderCount}곳${KG_KEY ? '' : ' (KINDER_API_KEY 없음: 지난 파일 유지)'}, 급식·학사일정 학교 ${dailySchools}곳 중 실패 ${dailyFailed}곳, 시간표 실패 ${timetableFailed}곳${NO_DAILY ? ' (건너뜀)' : ''}`,

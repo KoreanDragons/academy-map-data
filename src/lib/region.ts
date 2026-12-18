@@ -9,11 +9,11 @@ export interface Academy {
   n: string;
   /** 이름 */
   m: string;
-  /** 1 = 교습소, 0 = 학원 */
-  k: 0 | 1;
-  /** 분야(예: 입시.검정 및 보습, 예능(대)) */
+  /** 0 = 학원, 1 = 교습소, 2 = 체육시설(구청 인허가 자료: 태권도장·수영장 등) */
+  k: 0 | 1 | 2;
+  /** 분야(예: 입시.검정 및 보습, 예능(대)). 체육시설이면 업종 이름(체육도장업, 수영장업 …) */
   f: string;
-  /** 교습과정(예: 보습, 음악) */
+  /** 교습과정(예: 보습, 음악). 체육시설이면 종목(태권도, 유도 …), 없으면 빈 글 */
   c: string;
   /** 교습과정 목록 이름(예: 수학1(초등1~2)). 없으면 빈 글 */
   l: string;
@@ -116,6 +116,11 @@ export interface RegionFile {
   evBase: 'diff' | 'estbl';
   /** 유치원. 예전 파일이나 받지 못한 동네는 빈 배열 */
   kg: Kinder[];
+  /**
+   * 체육시설(행정안전부 지방행정 인허가 자료). 학원과 같은 모양이고 k 는 2.
+   * 예전 앱이 학원으로 잘못 읽지 않게 ac 와 따로 둔다. 예전 파일이나 받지 못한 동네는 빈 배열
+   */
+  sp: Academy[];
 }
 
 /** 학교 급식·학사일정(동네마다 따로 둔 파일 d/<id>.json) */
@@ -169,7 +174,7 @@ function coord(value: unknown, lo: number, hi: number): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= lo && value <= hi ? value : undefined;
 }
 
-function parseAcademy(raw: unknown): Academy | null {
+function parseAcademy(raw: unknown, sport = false): Academy | null {
   if (!isObj(raw)) return null;
   const n = str(raw.n);
   const m = str(raw.m);
@@ -177,7 +182,7 @@ function parseAcademy(raw: unknown): Academy | null {
   const academy: Academy = {
     n,
     m,
-    k: raw.k === 1 ? 1 : 0,
+    k: sport ? 2 : raw.k === 1 ? 1 : 0,
     f: str(raw.f),
     c: str(raw.c),
     l: str(raw.l),
@@ -289,12 +294,23 @@ export function parseRegionFile(raw: unknown): RegionFile | null {
     s: str(raw.s),
     name,
     date,
-    ac: list(raw.ac, parseAcademy),
+    ac: list(raw.ac, (item) => parseAcademy(item)),
     sc: list(raw.sc, parseSchool),
     ev: list(raw.ev, parseEvent),
     evBase: raw.evBase === 'diff' ? 'diff' : 'estbl',
     kg: list(raw.kg, parseKinder),
+    sp: list(raw.sp, (item) => parseAcademy(item, true)),
   };
+}
+
+/**
+ * 앱이 쓰는 모양으로 연다: 체육시설(sp)을 학원 목록(ac)에 이름순으로 섞는다.
+ * 그러면 찾기·관심 저장·시간표에 넣기가 학원과 똑같이 된다. 데이터 스크립트는 parseRegionFile 을 쓴다(ac 만 비교한다).
+ */
+export function openRegionFile(raw: unknown): RegionFile | null {
+  const file = parseRegionFile(raw);
+  if (!file || file.sp.length === 0) return file;
+  return { ...file, ac: [...file.ac, ...file.sp].sort((a, b) => a.m.localeCompare(b.m, 'ko')) };
 }
 
 const YMD = /^\d{8}$/;

@@ -92,6 +92,7 @@ export function subjectFromCourse(crse: string | null | undefined): SubjectId | 
   if (!crse) return null;
   if (crse.includes('음악')) return 'music';
   if (crse.includes('미술')) return 'art';
+  if (crse.includes('무용') || crse.includes('체육')) return 'sport';
   if (crse.includes('논술')) return null; // "보습·논술"은 과목을 가리지 않는다
   return null;
 }

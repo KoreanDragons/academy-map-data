@@ -1,4 +1,5 @@
 import { regionId } from './region.ts';
+import { tmToLatLon } from './tm.ts';
 import type { Academy, AcademyEvent, Kinder, RegionFile, School, SchoolGrade } from './region.ts';
 
 /**
@@ -129,6 +130,71 @@ export function shapeAcademy(row: Row, today: string): Academy | null {
     d: extractDong(detail),
     t: cleanPhone(s(row, 'FA_TELNO')),
   };
+}
+
+// ---------- 체육시설(행정안전부 지방행정 인허가 자료) ----------
+
+/** 받는 업종: [공공데이터포털 서비스 이름, 업종 이름]. 업종 이름이 동네 파일의 f 로 들어간다 */
+// 무도학원업(dance_academies)은 어른 사교춤 학원이라 넣지 않는다(2026-12-18 실제 자료 확인).
+export const SPORT_SERVICES: readonly (readonly [string, string])[] = [
+  ['martial_arts_dojo', '체육도장업'],
+  ['swimming_pools', '수영장업'],
+  ['comprehensive_sports_facilities', '종합체육시설업'],
+  ['ice_rinks', '빙상장업'],
+  ['horse_riding', '승마장업'],
+];
+
+function ymdDigits(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  return /^\d{8}$/.test(digits) ? digits : '';
+}
+
+/** 지번 주소("충청북도 청주시 상당구 용정동 1135")에서 동·읍·면을 뽑는다 */
+function dongOfLot(lot: string): string {
+  return lot.trim().split(/\s+/).slice(1).find((word) => isDongName(word)) ?? '';
+}
+
+/** 종목 칸이 빈 도장은 이름에서 종목을 짐작한다("○○복싱" → 권투). 못 찾으면 빈 글 */
+const SPORT_NAME_WORDS: readonly (readonly [string, string])[] = [
+  ['태권도', '태권도'], ['합기도', '합기도'], ['검도', '검도'], ['유도', '유도'], ['복싱', '권투'], ['권투', '권투'],
+  ['레슬링', '레슬링'], ['우슈', '우슈'], ['주짓수', '주짓수'],
+];
+function sportFromName(name: string): string {
+  return SPORT_NAME_WORDS.find(([word]) => name.includes(word))?.[1] ?? '';
+}
+
+/**
+ * 인허가 자료 한 줄 → 학원과 같은 모양(k = 2). 영업 중(01)과 휴업(02)만 쓴다.
+ * 교습비·정원은 이 자료에 없다. 좌표는 EPSG:5174 를 위도·경도로 바꿔 넣는다(없는 곳도 많다).
+ */
+export function shapeSport(row: Row, kind: string, today: string): Academy | null {
+  const n = s(row, 'MNG_NO');
+  // 이름 끝의 "(32)" 같은 관리 번호는 뗀다
+  const m = s(row, 'BPLC_NM').replace(/\s+/g, ' ').replace(/\s*\(\d+\)$/, '').trim();
+  const status = s(row, 'SALS_STTS_CD');
+  if (!n || !m || (status !== '01' && status !== '02')) return null;
+  const road = s(row, 'ROAD_NM_ADDR');
+  const lot = s(row, 'LOTNO_ADDR');
+  const a = road || lot;
+  if (!a) return null;
+  const sport: Academy = {
+    n,
+    m,
+    k: 2,
+    f: kind,
+    c: s(row, 'BZSTAT_SE_NM') || sportFromName(m),
+    l: '',
+    p: '',
+    q: 0,
+    e: ymdDigits(s(row, 'LCPMT_YMD')),
+    h: status === '02' ? ymdDigits(s(row, 'TCBIZ_BGNG_YMD')) || today : '',
+    a,
+    d: extractDong(road) || dongOfLot(lot),
+    t: cleanPhone(s(row, 'TELNO')),
+  };
+  const point = tmToLatLon(Number(s(row, 'CRD_INFO_X')), Number(s(row, 'CRD_INFO_Y')));
+  if (point) [sport.y, sport.x] = point;
+  return sport;
 }
 
 const SCHOOL_KINDS: Record<string, SchoolGrade> = { 초등학교: 'e', 중학교: 'm', 고등학교: 'h' };

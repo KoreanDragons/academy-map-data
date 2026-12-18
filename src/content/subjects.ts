@@ -3,7 +3,7 @@
  * 위에서부터 차례로 보고 처음 맞는 과목을 고른다(예: "수학논술"은 수학).
  */
 
-export type SubjectId = 'math' | 'eng' | 'kor' | 'sci' | 'soc' | 'code' | 'music' | 'art' | 'etc';
+export type SubjectId = 'math' | 'eng' | 'kor' | 'sci' | 'soc' | 'code' | 'music' | 'art' | 'sport' | 'etc';
 export type GradeId = 'ele' | 'mid' | 'high';
 
 export interface SubjectDef {
@@ -22,10 +22,12 @@ export const SUBJECTS: readonly SubjectDef[] = [
   { id: 'code', label: '코딩', words: ['코딩', '프로그래밍', '컴퓨터', '소프트웨어', '로봇', '아두이노', 'coding', 'python', '파이썬'] },
   { id: 'music', label: '음악', words: ['피아노', '바이올린', '첼로', '비올라', '플루트', '기타', '드럼', '우쿨렐레', '성악', '보컬', '음악', '작곡', '청음', '색소폰', '클라리넷'] },
   { id: 'art', label: '미술', words: ['미술', '드로잉', '소묘', '채색', '디자인', '만화', '웹툰', '공예'] },
+  // 운동: 학원(무용·체육)과 구청에 신고된 체육시설(태권도장·수영장 등)을 함께 본다
+  { id: 'sport', label: '운동', words: ['태권도', '합기도', '검도', '유도', '복싱', '권투', '주짓수', '수영', '축구', '농구', '줄넘기', '체육', '스케이트', '승마', '무용', '발레', '댄스'] },
 ];
 
 /** 고를 수 있는 과목(시세 칩 순서). etc는 칩에 넣지 않는다 */
-export const SUBJECT_CHIPS: readonly SubjectId[] = ['math', 'eng', 'kor', 'sci', 'soc', 'code', 'music', 'art'];
+export const SUBJECT_CHIPS: readonly SubjectId[] = ['math', 'eng', 'kor', 'sci', 'soc', 'code', 'music', 'art', 'sport'];
 
 export const GRADES: readonly { id: GradeId; label: string }[] = [
   { id: 'ele', label: '초등' },

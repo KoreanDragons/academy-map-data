@@ -4,7 +4,7 @@ import { test } from 'node:test';
 // 데이터 계산(교습비 쪼개기·시세·소식·나이스 응답 바꾸기). SDK를 쓰지 않아 데이터 저장소에서도 그대로 돈다.
 import { classifyFees, gradeOf, parseFeeText, subjectOf } from '../src/lib/fee.ts';
 import { academyPrice, formatWon, marketStats } from '../src/lib/market.ts';
-import { parseDailyFile, parseIndexFile, parseRegionFile } from '../src/lib/region.ts';
+import { openRegionFile, parseDailyFile, parseIndexFile, parseRegionFile } from '../src/lib/region.ts';
 import type { Academy, RegionFile } from '../src/lib/region.ts';
 import {
   gradePeriods,
@@ -25,9 +25,13 @@ import {
   shapeAcademy,
   shapeKinder,
   shapeSchool,
+  shapeSport,
+  sidoShort,
   zoneOfAddress,
 } from '../src/lib/shape.ts';
 import { percentileOf, positionWord, priceStats } from '../src/lib/stats.ts';
+import { tmToLatLon } from '../src/lib/tm.ts';
+import { teachesSubject } from '../src/lib/market.ts';
 
 function academy(n: string, over: Partial<Academy> = {}): Academy {
   return { n, m: `학원${n}`, k: 1, f: '입시.검정 및 보습', c: '보습', l: '', p: '', q: 9, e: '20200101', h: '', a: '서울특별시 강남구 어딘가 1', d: '개포동', t: '', ...over };
@@ -499,4 +503,93 @@ test('학교 쉬는 날: 휴업일·공휴일만, 토요휴업일은 빼고 이�
     ['20270101', '20270101', '신정'],
     ['20270104', '20270111', '겨울방학'],
   ]);
+});
+
+// ---------- 체육시설(행정안전부 지방행정 인허가 자료) ----------
+
+const DOJO = {
+  MNG_NO: 'CDFH3301022005000015',
+  BPLC_NM: '가온누리  태권도장',
+  BZSTAT_SE_NM: '태권도',
+  CULTR_SPTS_TPBIZ_NM: '체육도장업',
+  SALS_STTS_CD: '01',
+  LCPMT_YMD: '2005-10-06',
+  ROAD_NM_ADDR: '서울특별시 양천구 목동중앙북로16길 30, 지층 (목동)',
+  LOTNO_ADDR: '서울특별시 양천구 목동 535-12',
+  TELNO: '02-2643-1234',
+  CRD_INFO_X: '188770.307321389',
+  CRD_INFO_Y: '449187.408451811',
+  TCBIZ_BGNG_YMD: '',
+};
+
+test('좌표: EPSG:5174 를 위도·경도로(proj4 결과와 1m 안)', () => {
+  assert.deepEqual(tmToLatLon(188770.307321389, 449187.408451811), [37.54488, 126.87372]);
+  assert.deepEqual(tmToLatLon(388826.786366766, 188006.381067146), [35.17353, 129.0735]);
+  assert.deepEqual(tmToLatLon(246145.914413465, 347707.539170763), [36.62944, 127.51672]);
+  assert.equal(tmToLatLon(0, 0), null);
+  assert.equal(tmToLatLon(Number('') || NaN, 1), null);
+  assert.equal(tmToLatLon(9_000_000, 9_000_000), null);
+});
+
+test('체육시설 한 줄을 학원 모양으로(k = 2, 금액 없음, 좌표 있음)', () => {
+  assert.deepEqual(shapeSport(DOJO, '체육도장업', '20261218'), {
+    n: 'CDFH3301022005000015', m: '가온누리 태권도장', k: 2, f: '체육도장업', c: '태권도', l: '', p: '', q: 0, e: '20051006', h: '',
+    a: '서울특별시 양천구 목동중앙북로16길 30, 지층 (목동)', d: '목동', t: '02-2643-1234', y: 37.54488, x: 126.87372,
+  });
+});
+
+test('체육시설: 폐업·취소는 빼고, 휴업은 쉬는 날을 적는다', () => {
+  assert.equal(shapeSport({ ...DOJO, SALS_STTS_CD: '03' }, '체육도장업', '20261218'), null);
+  assert.equal(shapeSport({ ...DOJO, SALS_STTS_CD: '04' }, '체육도장업', '20261218'), null);
+  assert.equal(shapeSport({ ...DOJO, SALS_STTS_CD: '02', TCBIZ_BGNG_YMD: '2026-11-01' }, '체육도장업', '20261218')?.h, '20261101');
+  assert.equal(shapeSport({ ...DOJO, SALS_STTS_CD: '02' }, '체육도장업', '20261218')?.h, '20261218');
+  assert.equal(shapeSport({ ...DOJO, BPLC_NM: '' }, '체육도장업', '20261218'), null);
+});
+
+test('체육시설: 도로명이 없으면 지번 주소와 그 동, 종목이 비면 이름에서, 좌표·전화가 없어도 된다', () => {
+  const sport = shapeSport(
+    { ...DOJO, BPLC_NM: '홍수환스타복싱(226)', BZSTAT_SE_NM: '', ROAD_NM_ADDR: '', LOTNO_ADDR: '경상남도 진주시 정촌면 예하리 1286', TELNO: '', CRD_INFO_X: '', CRD_INFO_Y: '' },
+    '체육도장업',
+    '20261218',
+  );
+  assert.equal(sport?.a, '경상남도 진주시 정촌면 예하리 1286');
+  assert.equal(sport?.d, '정촌면');
+  assert.equal(sport?.c, '권투');
+  assert.equal(sport?.m, '홍수환스타복싱');
+  assert.equal(sport?.t, '');
+  assert.equal(sport?.y, undefined);
+  // 괄호에 동이 없으면 지번 주소의 동
+  assert.equal(shapeSport({ ...DOJO, ROAD_NM_ADDR: '경상남도 진주시 정촌면 삼일로106번길 8, 상가1동 302호 (진주 정촌 대경파미르 아파트)', LOTNO_ADDR: '경상남도 진주시 정촌면 예하리 1286' }, '체육도장업', '20261218')?.d, '정촌면');
+  assert.equal(shapeSport({ ...DOJO, ROAD_NM_ADDR: '', LOTNO_ADDR: '' }, '체육도장업', '20261218'), null);
+});
+
+test('체육시설 주소로 시·도와 시군구를 찾는다', () => {
+  assert.equal(sidoShort('전북특별자치도 전주시 덕진구 백석남로 121'), '전북');
+  assert.equal(sidoShort('강원특별자치도 춘천시 어딘가'), '강원');
+  assert.equal(zoneOfAddress('경기도 화성시 동탄구 동탄신리천로 680', ['화성시', '수원시']), '화성시');
+  assert.equal(zoneOfAddress('서울특별시 양천구 목동중앙북로16길 30', ['강남구', '양천구']), '양천구');
+});
+
+test('동네 파일의 체육시설(sp)은 따로 읽고, 앱이 열 때만 학원 목록에 섞는다', () => {
+  const sport = shapeSport(DOJO, '체육도장업', '20261218');
+  const raw = { v: 1, id: 'B10-1a2b3c4d', s: '서울', name: '양천구', date: '2026-12-18', ac: [academy('1', { m: '하나학원' }), academy('2', { m: '가나학원' })], sc: [], ev: [], evBase: 'diff', kg: [], sp: [{ ...sport, k: 0 }, { n: '' }] };
+  const file = parseRegionFile(raw);
+  assert.equal(file?.ac.length, 2);
+  assert.equal(file?.sp.length, 1);
+  assert.equal(file?.sp[0].k, 2);
+  const opened = openRegionFile(raw);
+  assert.deepEqual(opened?.ac.map((a) => a.m), ['가나학원', '가온누리 태권도장', '하나학원']);
+  assert.equal(opened?.sp.length, 1);
+  // 예전 파일(sp 없음)
+  const old = parseRegionFile({ ...raw, sp: undefined });
+  assert.deepEqual(old?.sp, []);
+  assert.equal(openRegionFile({ ...raw, sp: undefined })?.ac.length, 2);
+});
+
+test('운동 과목: 체육시설은 운동에만 들고, 이름에 종목이 든 학원도 든다', () => {
+  const sport = shapeSport(DOJO, '체육도장업', '20261218') as Academy;
+  assert.equal(teachesSubject(sport, 'sport'), true);
+  assert.equal(teachesSubject(sport, 'math'), false);
+  assert.equal(teachesSubject(academy('9', { m: '리틀발레아카데미', c: '무용', f: '예능(대)' }), 'sport'), true);
+  assert.equal(teachesSubject(academy('8', { m: '가나수학' }), 'sport'), false);
 });

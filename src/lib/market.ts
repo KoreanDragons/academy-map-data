@@ -127,6 +127,8 @@ function hasSubjectWord(text: string, subject: SubjectId): boolean {
  * 보습학원처럼 과목이 어디에도 안 드러나면 빠진다(화면에 그렇게 밝힌다).
  */
 export function teachesSubject(academy: Academy, subject: SubjectId): boolean {
+  // 체육시설(태권도장·수영장 등)은 운동에만 든다
+  if (academy.k === 2) return subject === 'sport';
   const course = academy.l.replace(GENERIC_COURSE, ' ');
   const name = academy.m.replace(/독서실/g, ' ');
   if (hasSubjectWord(name, subject) || hasSubjectWord(course, subject)) return true;
