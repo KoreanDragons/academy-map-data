@@ -2,9 +2,13 @@
 //   node data-pipeline/sports.mjs --data <data 폴더> [--today 2026-12-18] [--like 전남광주통합특별시]
 //   --like <낱말>: 도로명 주소에 그 낱말이 든 시설만 받아, 있던 sp 에 더하거나 같은 시설을 바꿔 넣는다(나머지 sp 는 그대로).
 //     하루 500번 제한(업종마다) 때문에 전국을 다시 받기 어려울 때 일부만 고치는 데 쓴다. 전국 한 번은 도장만 약 170번이다.
-// 왜 따로 있나: GitHub Actions(해외 서버)에서는 apis.data.go.kr 이 fetch failed 로 막힌다(2026-12-18 실행에서 다섯 업종 모두 실패).
-//   그래서 한국 PC 에서 이 스크립트로 받아 gh-pages 의 data 폴더에 합쳐 올린다. 주간 작업은 받지 못한 업종의 sp 를 지난 파일 그대로 둔다.
-// 받지 못한 업종은 지난 sp 를 그대로 두고, 다섯 업종을 모두 못 받으면 아무 파일도 쓰지 않는다.
+//   --run <번호>: 자동 실행(.github/workflows/sports.yml)이 넘긴다. 다섯 업종을 모두 받았을 때만 파일을 쓰고,
+//     끝나면 sports.json 에 그 번호를 적어 같은 실행의 다음 시도가 건너뛰게 한다. 하나라도 못 받으면 아무것도 쓰지 않고 실패로 끝난다.
+// 왜 따로 있나: GitHub Actions 서버는 주소 대역에 따라 apis.data.go.kr 에 닿기도 하고 못 닿기도 한다
+//   (2026-12-18 접속 점검 세 번 중 한 번만 닿음, 나머지는 연결 시간 초과). 그래서 닿는 서버가 걸릴 때까지 여러 번 시도하는 작업을 따로 뒀다.
+//   한국 PC 에서 손으로 돌려도 된다. 학원 주간 작업(build.mjs --no-sports)은 sp 를 지난 파일 그대로 둔다.
+// 손으로 돌릴 때: 받지 못한 업종은 지난 sp 를 그대로 두고, 다섯 업종을 모두 못 받으면 아무 파일도 쓰지 않는다.
+// 한 업종이 지난번의 절반 아래로 줄면 잘못 받은 것으로 보고 그 업종은 지난 것을 둔다.
 // 받는 방법(sportPage·sportRows)은 build.mjs 와 같다. 한쪽을 고치면 다른 쪽도 고친다.
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -43,6 +47,7 @@ if (!RAW_KEY) {
 }
 const KEY = RAW_KEY.includes('%') ? decodeURIComponent(RAW_KEY) : RAW_KEY;
 const LIKE = arg('like');
+const RUN = arg('run');
 const TODAY_YMD = (arg('today') ?? new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)).replaceAll('-', '');
 
 async function pool(items, limit, work) {
@@ -144,17 +149,38 @@ for (const [service, kind] of SPORT_SERVICES) {
   }
 }
 
-if (failed.size === SPORT_SERVICES.length) {
-  console.error(`모두 받지 못해 아무것도 쓰지 않았어요: ${log.join(', ')}`);
+// 지난 파일을 미리 읽어 업종별 수를 센다(갑자기 절반 아래로 줄면 잘못 받은 것)
+const regions = [];
+const prevCount = new Map();
+for (const entry of index.regions ?? []) {
+  const file = path.join(DATA, 'r', `${entry.i}.json`);
+  if (!existsSync(file)) continue;
+  const region = JSON.parse(await readFile(file, 'utf8'));
+  regions.push({ entry, file, region });
+  for (const item of Array.isArray(region.sp) ? region.sp : []) prevCount.set(item.f, (prevCount.get(item.f) ?? 0) + 1);
+}
+if (!LIKE) {
+  const freshCount = new Map();
+  for (const list of byRegion.values()) for (const item of list) freshCount.set(item.f, (freshCount.get(item.f) ?? 0) + 1);
+  for (const [, kind] of SPORT_SERVICES) {
+    const before = prevCount.get(kind) ?? 0;
+    const now = freshCount.get(kind) ?? 0;
+    if (failed.has(kind) || before < 20 || now * 2 >= before) continue;
+    failed.add(kind);
+    log.push(`${kind} ${before}곳 → ${now}곳으로 줄어 지난 것 유지`);
+    for (const [id, list] of byRegion) byRegion.set(id, list.filter((item) => item.f !== kind));
+  }
+}
+
+if (failed.size === SPORT_SERVICES.length || (RUN && failed.size > 0)) {
+  console.error(`${RUN ? '다 받지 못해' : '모두 받지 못해'} 아무것도 쓰지 않았어요: ${log.join(', ')}`);
   process.exit(1);
 }
 
 let total = 0;
 let files = 0;
-for (const entry of index.regions ?? []) {
-  const file = path.join(DATA, 'r', `${entry.i}.json`);
-  if (!existsSync(file)) continue;
-  const region = JSON.parse(await readFile(file, 'utf8'));
+const kinds = {};
+for (const { entry, file, region } of regions) {
   const fresh = byRegion.get(entry.i) ?? [];
   if (LIKE && fresh.length === 0) {
     total += Array.isArray(region.sp) ? region.sp.length : 0;
@@ -167,6 +193,12 @@ for (const entry of index.regions ?? []) {
   total += region.sp.length;
   files += 1;
   await writeFile(file, JSON.stringify(region));
+}
+for (const { region } of regions) for (const item of Array.isArray(region.sp) ? region.sp : []) kinds[item.f] = (kinds[item.f] ?? 0) + 1;
+if (failed.size === 0) {
+  // 언제·어느 실행이 받았는지. 앱은 읽지 않는다
+  const date = `${TODAY_YMD.slice(0, 4)}-${TODAY_YMD.slice(4, 6)}-${TODAY_YMD.slice(6, 8)}`;
+  await writeFile(path.join(DATA, 'sports.json'), `${JSON.stringify({ v: 1, date, run: RUN ?? '', like: LIKE ?? '', total, kinds })}\n`);
 }
 console.log(`체육시설 ${total}곳(동네 파일 ${files}개를 고쳐 씀${LIKE ? `, 주소에 "${LIKE}" 든 곳만 받음` : ''}): ${log.join(', ')} (동네를 못 찾아 뺀 곳 ${noZone})`);
 const heads = [...noZoneHeads].sort((a, b) => b[1] - a[1]).slice(0, 12);

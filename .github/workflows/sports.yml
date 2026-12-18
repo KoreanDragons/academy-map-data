@@ -1,0 +1,104 @@
+# 체육시설(체육도장·수영장·종합체육시설·빙상장·승마장, 행정안전부 지방행정 인허가 자료)을 받아
+# gh-pages 의 data/r/<동네>.json 안 sp 만 바꿔 쓴다. 다른 항목은 건드리지 않는다.
+#
+# 왜 여러 번 시도하나: 작업 서버는 주소 대역에 따라 공공데이터포털(apis.data.go.kr)에 닿기도 하고 못 닿기도 한다
+#   (2026-12-18 접속 점검 세 번 중 한 번만 닿았고 나머지는 연결 시간 초과). 시도마다 새 서버가 걸리므로,
+#   한 번에 하나씩 차례로 해 보다가 닿는 서버에서 받는다. 먼저 받은 시도가 sports.json 에 실행 번호를 적으면 나머지는 건너뛴다.
+#   끝까지 못 받으면 마지막 "확인"이 실패로 끝나 저장소 주인에게 메일이 간다(자료는 지난 것이 그대로 남는다).
+# 하루 500번 제한(업종마다): 전국 한 번에 체육도장업이 약 170번이다.
+# 학원 주간 작업(academies)과 같은 묶음(concurrency)이라 둘이 동시에 gh-pages 를 고치지 않는다.
+# 시각은 UTC 다. 한국 시간 = UTC + 9시간.
+# 필요한 저장소 비밀값: DATA_GO_KR_API_KEY(공공데이터포털 인증키).
+name: sports
+
+on:
+  schedule:
+    - cron: '30 21 * * 0' # 월요일 06:30 KST (학원 주간 작업 04:00 뒤)
+  workflow_dispatch:
+    inputs:
+      like:
+        description: '시험용: 도로명 주소에 이 낱말이 든 시설만 받아 더한다(비우면 전국)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: academies
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 지난 데이터 받기
+        run: |
+          git fetch --depth=1 origin gh-pages:gh-pages
+          git worktree add site gh-pages
+
+      - name: 할지 말지 정하기
+        id: plan
+        run: |
+          if grep -q "\"run\":\"${{ github.run_id }}\"" site/data/sports.json 2>/dev/null; then
+            echo "앞 시도가 이미 받았다"
+            echo "go=no" >> "$GITHUB_OUTPUT"
+          elif curl -s -o /dev/null --connect-timeout 8 --max-time 20 https://apis.data.go.kr/; then
+            echo "이 서버는 공공데이터포털에 닿는다"
+            echo "go=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "이 서버는 공공데이터포털에 닿지 않는다(다음 시도로 넘긴다)"
+            echo "go=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.plan.outputs.go == 'yes'
+        with:
+          node-version: 24
+
+      # 받다가 실패해도 이 시도만 넘기고 다음 시도가 다시 한다(스크립트는 다 받았을 때만 파일을 쓴다)
+      - name: 체육시설 받기
+        id: get
+        if: steps.plan.outputs.go == 'yes'
+        continue-on-error: true
+        env:
+          DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
+          LIKE: ${{ github.event.inputs.like }}
+        run: |
+          if [ -n "$LIKE" ]; then
+            node data-pipeline/sports.mjs --data site/data --run "${{ github.run_id }}" --like "$LIKE"
+          else
+            node data-pipeline/sports.mjs --data site/data --run "${{ github.run_id }}"
+          fi
+
+      - name: 올리기
+        if: steps.get.outcome == 'success'
+        working-directory: site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "data: 체육시설 $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push origin gh-pages
+
+  check:
+    name: 확인
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 이번 실행이 받았는지
+        run: |
+          curl -s -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/${{ github.repository }}/contents/data/sports.json?ref=gh-pages" -o sports.json
+          cat sports.json
+          grep -q "\"run\":\"${{ github.run_id }}\"" sports.json || { echo "열두 번 모두 받지 못했다. 자료는 지난 것이 그대로 남아 있다."; exit 1; }
